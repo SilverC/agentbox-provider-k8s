@@ -18,7 +18,9 @@ export async function buildKubernetesAttach(
   options?: BuildAttachOptions,
 ): Promise<AttachSpec> {
   if (options?.user && options.user !== BOX_USER) {
-    throw new Error(`Kubernetes agent sessions run as ${BOX_USER}; another user would use a different agent home.`);
+    throw new Error(
+      `Kubernetes agent sessions run as ${BOX_USER}; another user would use a different agent home.`,
+    );
   }
   await assertCluster(runner, target);
   const workload = await runner.json(['get', 'statefulset', target.name, '-o', 'json'], target);
@@ -39,16 +41,12 @@ export async function buildKubernetesAttach(
         'exec',
         ...(interactive ? ['-i', '-t'] : []),
         `pod/${target.name}-0`,
-        '-c', CONTAINER_NAME,
+        '-c',
+        CONTAINER_NAME,
         '--',
         ...command,
       ]),
     ],
     env: { KUBECONFIG: target.kubeconfig, TERM: term },
   };
-}
-
-export function createKubernetesAttach(runner: KubectlRunner) {
-  return (target: BoxIdentity, kind: AttachKind, options?: BuildAttachOptions) =>
-    buildKubernetesAttach(runner, target, kind, options);
 }

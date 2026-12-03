@@ -1,7 +1,10 @@
 import { dirname, join } from 'node:path';
 import {
-  createCloudProvider, SDK_API_VERSION,
-  type CloudBackend, type ProviderModule, type ProviderDescriptor,
+  createCloudProvider,
+  SDK_API_VERSION,
+  type CloudBackend,
+  type ProviderModule,
+  type ProviderDescriptor,
 } from '@madarco/agentbox-provider-sdk';
 import { createKubernetesBackend } from './backend.js';
 import { buildKubernetesAttach } from './attach.js';
@@ -11,7 +14,12 @@ import { createKubectlRunner } from './kubectl.js';
 import { decodeIdentity } from './identity.js';
 import { createDoctorChecks } from './doctor.js';
 import { configureSdkRuntime } from './sdk-runtime.js';
-import { PROVIDER_NAME, type ConfigResolver, type ForwardManager, type KubectlRunner } from './types.js';
+import {
+  PROVIDER_NAME,
+  type ConfigResolver,
+  type ForwardManager,
+  type KubectlRunner,
+} from './types.js';
 
 export { SDK_API_VERSION };
 export { createKubernetesBackend } from './backend.js';
@@ -22,23 +30,39 @@ export { decodeIdentity, encodeIdentity } from './identity.js';
 export type { BoxIdentity, ProviderConfig, ResolvedConfig } from './types.js';
 
 export const kubernetesDescriptor: ProviderDescriptor = {
-  name: PROVIDER_NAME, kind: 'cloud', label: 'Kubernetes / AKS',
-  loginHint: 'Use your kubeconfig; configure a context, namespace, and runtime image with agentbox-k8s configure',
-  credentials: { envKeys: [], fields: [
-    { key: 'context', label: 'Kubeconfig context', optional: true, secret: false },
-    { key: 'namespace', label: 'Namespace', secret: false },
-    { key: 'image', label: 'Runtime image', secret: false },
-  ] },
+  name: PROVIDER_NAME,
+  kind: 'cloud',
+  label: 'Kubernetes / AKS',
+  loginHint:
+    'Use your kubeconfig; configure a context, namespace, and runtime image with agentbox-k8s configure',
+  credentials: {
+    envKeys: [],
+    fields: [
+      { key: 'context', label: 'Kubeconfig context', optional: true, secret: false },
+      { key: 'namespace', label: 'Namespace', secret: false },
+      { key: 'image', label: 'Runtime image', secret: false },
+    ],
+  },
   bake: { required: false, approxMinutes: '0', createProgressSteps: 20 },
   capabilities: {
-    checkpoints: false, checkpointReboots: false, ssh: false, persistentSsh: false,
-    directBoxSsh: false, inbound: false, directGit: true, resync: true,
+    checkpoints: false,
+    checkpointReboots: false,
+    ssh: false,
+    persistentSsh: false,
+    directBoxSsh: false,
+    inbound: false,
+    directGit: true,
+    resync: true,
     // Namespace listings include other developers' boxes. Keep orphan pruning
     // off until listing can filter by user or AgentBox installation ownership.
     prune: false,
-    vnc: false, dind: false, pauseSemantics: 'stop', hubRoutable: false,
+    vnc: false,
+    dind: false,
+    pauseSemantics: 'stop',
+    hubRoutable: false,
   },
-  sizeHint: 'cpu-memoryGiB-diskGiB, for example 2-4-20', sizeAppliesAt: 'create',
+  sizeHint: 'cpu-memoryGiB-diskGiB, for example 2-4-20',
+  sizeAppliesAt: 'create',
   blurb: 'Persistent agent workspaces on your Kubernetes cluster',
   sizeDesc: 'CPU, memory GiB, and disk GiB for a newly created Kubernetes box',
   imageDesc: 'A compatible AgentBox Kubernetes runtime image available to the cluster',
@@ -51,42 +75,66 @@ function dynamicRunner(): KubectlRunner {
     return createKubectlRunner({ binary: cfg.kubectl, timeoutMs: cfg.commandTimeoutMs });
   }
   return {
-    get binary() { return readProviderConfig().kubectl ?? 'kubectl'; },
-    run: (args,target,options) => runner().run(args,target,options),
-    json: (args,target,options) => runner().json(args,target,options),
+    get binary() {
+      return readProviderConfig().kubectl ?? 'kubectl';
+    },
+    run: (args, target, options) => runner().run(args, target, options),
+    json: (args, target, options) => runner().json(args, target, options),
   };
 }
 
-export function createKubernetesProviderModule(options: {
-  runner?: KubectlRunner; resolveConfig?: ConfigResolver; forwards?: ForwardManager;
-  /** For SDK integration tests and applications embedding their own transport. */
-  backend?: CloudBackend;
-} = {}): ProviderModule {
+export function createKubernetesProviderModule(
+  options: {
+    runner?: KubectlRunner;
+    resolveConfig?: ConfigResolver;
+    forwards?: ForwardManager;
+    /** For SDK integration tests and applications embedding their own transport. */
+    backend?: CloudBackend;
+  } = {},
+): ProviderModule {
   const runner = options.runner ?? dynamicRunner();
-  const resolver: ConfigResolver = options.resolveConfig ?? ((target) => resolveConfig(runner, {
-    ...readProviderConfig(),
-    ...(target ? { context: target.context, namespace: target.namespace, kubeconfig: target.kubeconfig } : {}),
-  }));
-  const forwards = options.forwards ?? createForwardManager({ runner, stateDir: join(dirname(configPath()),'forwards') });
-  const backend = options.backend ?? createKubernetesBackend({ runner, resolveConfig: resolver, forwards });
+  const resolver: ConfigResolver =
+    options.resolveConfig ??
+    ((target) =>
+      resolveConfig(runner, {
+        ...readProviderConfig(),
+        ...(target
+          ? { context: target.context, namespace: target.namespace, kubeconfig: target.kubeconfig }
+          : {}),
+      }));
+  const forwards =
+    options.forwards ??
+    createForwardManager({ runner, stateDir: join(dirname(configPath()), 'forwards') });
+  const backend =
+    options.backend ?? createKubernetesBackend({ runner, resolveConfig: resolver, forwards });
   const base = createCloudProvider(backend, {
     launchDockerd: false,
     // Empty overrides let the backend apply current configuration rather than SDK static defaults.
     defaultResources: {},
     async provisionImage(req) {
-      if (req.image && req.image !== 'agentbox/box:dev') return req.image;
+      if (req.image && req.image !== 'agentbox/box:dev') {
+        return req.image;
+      }
       const config = await resolver();
-      if (!config.image) throw new Error('Configure a Kubernetes runtime image with agentbox-k8s configure --image <registry/image:tag>, or pass --image. See runtime/README.md for the image build.');
+      if (!config.image) {
+        throw new Error(
+          'Configure a Kubernetes runtime image with agentbox-k8s configure --image <registry/image:tag>, or pass --image. See runtime/README.md for the image build.',
+        );
+      }
       return config.image;
     },
   });
-  const doctorChecks = createDoctorChecks(runner,resolver);
+  const doctorChecks = createDoctorChecks(runner, resolver);
   return {
     provider: {
       ...base,
       async create(req) {
-        if (req.checkpointRef) throw new Error('Kubernetes checkpoints are not supported by this provider');
-        if (req.controlPlaneUrl) throw new Error('This provider currently runs from the local AgentBox CLI and hub');
+        if (req.checkpointRef) {
+          throw new Error('Kubernetes checkpoints are not supported by this provider');
+        }
+        if (req.controlPlaneUrl) {
+          throw new Error('This provider currently runs from the local AgentBox CLI and hub');
+        }
         configureSdkRuntime();
         // SDK defaults VNC on independently of descriptor capabilities. This runtime has no VNC.
         return base.create({ ...req, vnc: { enabled: false } });
@@ -103,21 +151,30 @@ export function createKubernetesProviderModule(options: {
         configureSdkRuntime();
         return base.resume(box);
       },
-      async buildAttach(box,kind,opts) {
-        if (!box.cloud?.sandboxId) throw new Error(`Box ${box.name} has no Kubernetes sandbox identity`);
-        return buildKubernetesAttach(runner,decodeIdentity(box.cloud.sandboxId),kind,opts);
+      async buildAttach(box, kind, opts) {
+        if (!box.cloud?.sandboxId) {
+          throw new Error(`Box ${box.name} has no Kubernetes sandbox identity`);
+        }
+        return buildKubernetesAttach(runner, decodeIdentity(box.cloud.sandboxId), kind, opts);
       },
     },
-    backend, descriptor: kubernetesDescriptor, doctorChecks,
+    backend,
+    descriptor: kubernetesDescriptor,
+    doctorChecks,
     async ensureCredentials() {
       const config = await resolver();
-      await runner.run(['get','namespace',config.namespace,'-o','name'],config);
+      await runner.run(['get', 'namespace', config.namespace, '-o', 'name'], config);
     },
     readCredStatus() {
       try {
         const cfg = readProviderConfig();
-        return { configured: Boolean(cfg.image), label: cfg.context ? `kubeconfig: ${cfg.context}` : 'current kubeconfig context' };
-      } catch { return { configured: false, label: 'Kubernetes configuration needs attention' }; }
+        return {
+          configured: Boolean(cfg.image),
+          label: cfg.context ? `kubeconfig: ${cfg.context}` : 'current kubeconfig context',
+        };
+      } catch {
+        return { configured: false, label: 'Kubernetes configuration needs attention' };
+      }
     },
     async setCredentials(fields) {
       try {
@@ -126,7 +183,10 @@ export function createKubernetesProviderModule(options: {
           ...(fields.namespace ? { namespace: fields.namespace } : {}),
           ...(fields.image ? { image: fields.image } : {}),
         });
-        return { ok: true, status: { configured: true, label: `${config.context} / ${config.namespace}` } };
+        return {
+          ok: true,
+          status: { configured: true, label: `${config.context} / ${config.namespace}` },
+        };
       } catch (error) {
         return { ok: false, error: (error as Error).message, status: { configured: false } };
       }

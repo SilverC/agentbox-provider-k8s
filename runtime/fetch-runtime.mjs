@@ -12,7 +12,8 @@ import { execFileSync } from 'node:child_process';
 
 const version = '0.34.0';
 const source = `https://registry.npmjs.org/@madarco/agentbox/-/agentbox-${version}.tgz`;
-const integrity = 'sha512-S+A/SaD2s5mAjMNUeLuqz9CwZ4XI2aEfE/Puzr8XeDmwidxHrPp8ESuQejnpnC3s14Lm+Tc/Hf/ASVPx1QsMXg==';
+const integrity =
+  'sha512-S+A/SaD2s5mAjMNUeLuqz9CwZ4XI2aEfE/Puzr8XeDmwidxHrPp8ESuQejnpnC3s14Lm+Tc/Hf/ASVPx1QsMXg==';
 const destination = resolve(process.argv[2] ?? '/out');
 const localArchive = process.argv[3];
 const assets = [
@@ -36,25 +37,35 @@ try {
     archive = await readFile(localArchive);
   } else {
     const response = await fetch(source, { signal: AbortSignal.timeout(120_000) });
-    if (!response.ok) throw new Error(`Download failed: ${response.status} ${source}`);
+    if (!response.ok) {
+      throw new Error(`Download failed: ${response.status} ${source}`);
+    }
     archive = Buffer.from(await response.arrayBuffer());
   }
   const actual = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
-  if (actual !== integrity) throw new Error(`AgentBox ${version} archive integrity mismatch`);
+  if (actual !== integrity) {
+    throw new Error(`AgentBox ${version} archive integrity mismatch`);
+  }
   const archivePath = join(temporary, 'agentbox.tgz');
   await writeFile(archivePath, archive);
 
   for (const [name, target, mode] of assets) {
-    const contents = execFileSync('tar', ['-xOzf', archivePath, `package/runtime/_shared/${name}`], {
-      maxBuffer: 8 * 1024 * 1024,
-    });
+    const contents = execFileSync(
+      'tar',
+      ['-xOzf', archivePath, `package/runtime/_shared/${name}`],
+      {
+        maxBuffer: 8 * 1024 * 1024,
+      },
+    );
     const output = join(destination, target);
     await mkdir(dirname(output), { recursive: true });
     await writeFile(output, contents);
     await chmod(output, mode);
   }
-  await writeFile(join(destination, 'usr/local/share/agentbox/runtime-artifact.json'),
-    `${JSON.stringify({ package: '@madarco/agentbox', version, source, integrity }, null, 2)}\n`);
+  await writeFile(
+    join(destination, 'usr/local/share/agentbox/runtime-artifact.json'),
+    `${JSON.stringify({ package: '@madarco/agentbox', version, source, integrity }, null, 2)}\n`,
+  );
   process.stdout.write(`Extracted ${assets.length} AgentBox ${version} runtime assets.\n`);
 } finally {
   await rm(temporary, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-import type { CloudExecOptions, CloudExecResult } from '@madarco/agentbox-provider-sdk';
+import type { CloudExecResult } from '@madarco/agentbox-provider-sdk';
 
 export const PROVIDER_NAME = 'kubernetes';
 export const MANAGED_BY = 'agentbox-provider-k8s';
@@ -39,7 +39,8 @@ export interface ProviderConfig {
   commandTimeoutMs?: number;
   kubectl?: string;
 }
-export interface ResolvedConfig extends Omit<ProviderConfig, 'context' | 'namespace' | 'kubeconfig'>, KubeTarget {
+export interface ResolvedConfig
+  extends Omit<ProviderConfig, 'context' | 'namespace' | 'kubeconfig'>, KubeTarget {
   image: string;
   cpu: number;
   memoryGiB: number;
@@ -60,7 +61,7 @@ export interface CommandOptions {
   env?: NodeJS.ProcessEnv;
   maxOutputBytes?: number;
 }
-export interface CommandResult extends CloudExecResult {}
+export type CommandResult = CloudExecResult;
 export interface KubectlRunner {
   readonly binary: string;
   /** Target is always explicit for cluster operations. Local config commands may omit it. */
@@ -72,6 +73,5 @@ export interface ForwardManager {
   refresh(target: BoxIdentity, remotePort: number): Promise<string>;
   stop(target: BoxIdentity): Promise<void>;
 }
-export type ExecOptions = CloudExecOptions;
 /** Existing boxes pass their saved target so current-context changes do not affect operations. */
 export type ConfigResolver = (target?: KubeTarget) => Promise<ResolvedConfig>;

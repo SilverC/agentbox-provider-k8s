@@ -23,9 +23,12 @@ async function fixture(t: TestContext) {
   return { root, runtime, relay, entry };
 }
 
-test('SDK relay paths resolve from the running CLI stamp, including paths with spaces', async t => {
+test('SDK relay paths resolve from the running CLI stamp, including paths with spaces', async (t) => {
   const { runtime, relay, entry } = await fixture(t);
-  const env: NodeJS.ProcessEnv = { AGENTBOX_CLI_RUNTIME_DIR: runtime, AGENTBOX_CLI_VERSION: '0.34.0' };
+  const env: NodeJS.ProcessEnv = {
+    AGENTBOX_CLI_RUNTIME_DIR: runtime,
+    AGENTBOX_CLI_VERSION: '0.34.0',
+  };
   configureSdkRuntime(env);
   assert.deepEqual(env, {
     AGENTBOX_CLI_RUNTIME_DIR: runtime,
@@ -37,7 +40,7 @@ test('SDK relay paths resolve from the running CLI stamp, including paths with s
   assert.equal(env.AGENTBOX_RELAY_BIN, relay, 'repeat operations reuse the same explicit paths');
 });
 
-test('explicit launcher overrides are preserved and only missing paths are resolved', async t => {
+test('explicit launcher overrides are preserved and only missing paths are resolved', async (t) => {
   const { runtime, entry } = await fixture(t);
   const env: NodeJS.ProcessEnv = {
     AGENTBOX_CLI_RUNTIME_DIR: runtime,
@@ -71,11 +74,14 @@ test('embedding without a CLI runtime stamp leaves the upstream fallback unchang
   }
 });
 
-test('an incomplete CLI runtime fails clearly before changing either launcher override', async t => {
+test('an incomplete CLI runtime fails clearly before changing either launcher override', async (t) => {
   const { runtime, entry } = await fixture(t);
   await rm(entry);
   const env: NodeJS.ProcessEnv = { AGENTBOX_CLI_RUNTIME_DIR: runtime };
-  assert.throws(() => configureSdkRuntime(env), /runtime.*incomplete: dist\/index\.js.*AGENTBOX_CLI_ENTRY/);
+  assert.throws(
+    () => configureSdkRuntime(env),
+    /runtime.*incomplete: dist\/index\.js.*AGENTBOX_CLI_ENTRY/,
+  );
   assert.deepEqual(env, { AGENTBOX_CLI_RUNTIME_DIR: runtime });
 
   // existsSync alone would accept a directory and defer the error until spawn.
@@ -84,10 +90,13 @@ test('an incomplete CLI runtime fails clearly before changing either launcher ov
   assert.deepEqual(env, { AGENTBOX_CLI_RUNTIME_DIR: runtime });
 });
 
-test('plain plugin import does not resolve or mutate the process runtime environment', async t => {
+test('plain plugin import does not resolve or mutate the process runtime environment', async (t) => {
   const { root } = await fixture(t);
   const index = fileURLToPath(new URL('../src/index.ts', import.meta.url));
-  const env: NodeJS.ProcessEnv = { ...process.env, AGENTBOX_CLI_RUNTIME_DIR: join(root, 'missing-runtime') };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    AGENTBOX_CLI_RUNTIME_DIR: join(root, 'missing-runtime'),
+  };
   delete env.AGENTBOX_RELAY_BIN;
   delete env.AGENTBOX_CLI_ENTRY;
   const script = `
@@ -97,14 +106,18 @@ test('plain plugin import does not resolve or mutate the process runtime environ
     assert.equal(process.env.AGENTBOX_CLI_ENTRY, undefined);
   `;
   await exec(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
-    env, timeout: 10_000,
+    env,
+    timeout: 10_000,
   });
 });
 
-test('SDK create and wake operations resolve a stamped runtime before contacting the backend', async t => {
+test('SDK create and wake operations resolve a stamped runtime before contacting the backend', async (t) => {
   const { root } = await fixture(t);
   const index = fileURLToPath(new URL('../src/index.ts', import.meta.url));
-  const env: NodeJS.ProcessEnv = { ...process.env, AGENTBOX_CLI_RUNTIME_DIR: join(root, 'missing-runtime') };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    AGENTBOX_CLI_RUNTIME_DIR: join(root, 'missing-runtime'),
+  };
   delete env.AGENTBOX_RELAY_BIN;
   delete env.AGENTBOX_CLI_ENTRY;
   const script = `
@@ -122,6 +135,7 @@ test('SDK create and wake operations resolve a stamped runtime before contacting
     }
   `;
   await exec(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
-    env, timeout: 10_000,
+    env,
+    timeout: 10_000,
   });
 });

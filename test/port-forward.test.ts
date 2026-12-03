@@ -9,7 +9,12 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { createKubectlRunner } from '../src/kubectl.js';
-import { createForwardManager, forwardTargetKey, type ForwardPointer, type ForwardWorkerStatus } from '../src/port-forward.js';
+import {
+  createForwardManager,
+  forwardTargetKey,
+  type ForwardPointer,
+  type ForwardWorkerStatus,
+} from '../src/port-forward.js';
 import type { BoxIdentity } from '../src/types.js';
 
 const runFile = promisify(execFile);
@@ -19,15 +24,28 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 async function accepts(url: string): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = createConnection({ host: '127.0.0.1', port: Number(new URL(url).port) });
-    const finish = (value: boolean) => { socket.destroy(); resolve(value); };
+    const finish = (value: boolean) => {
+      socket.destroy();
+      resolve(value);
+    };
     socket.setTimeout(700, () => finish(false));
     socket.once('connect', () => finish(true));
     socket.once('error', () => finish(false));
   });
 }
 
-interface FakeState { target: BoxIdentity; podUid: string; behavior?: 'fail' | 'hang' }
-interface ForwardEvent { kind: string; pid: number; args?: string[]; kubeconfig?: string; port?: number }
+interface FakeState {
+  target: BoxIdentity;
+  podUid: string;
+  behavior?: 'fail' | 'hang';
+}
+interface ForwardEvent {
+  kind: string;
+  pid: number;
+  args?: string[];
+  kubeconfig?: string;
+  port?: number;
+}
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), 'agentbox-k8s-forward-'));
@@ -36,12 +54,20 @@ async function fixture() {
   const eventFile = join(directory, 'events.jsonl');
   const stateDir = join(directory, 'forward-state');
   const target: BoxIdentity = {
-    version: 1, name: 'abx-test-12345678', instanceId: randomUUID(), context: 'saved-context',
-    namespace: 'dev-a', kubeconfig: join(directory, 'saved kubeconfig'), server: 'https://saved-cluster.example',
+    version: 1,
+    name: 'abx-test-12345678',
+    instanceId: randomUUID(),
+    context: 'saved-context',
+    namespace: 'dev-a',
+    kubeconfig: join(directory, 'saved kubeconfig'),
+    server: 'https://saved-cluster.example',
   };
   const state: FakeState = { target, podUid: 'pod-uid-1' };
   await writeFile(stateFile, JSON.stringify(state));
-  await writeFile(binary, '#!/usr/bin/env node\n' + String.raw`
+  await writeFile(
+    binary,
+    '#!/usr/bin/env node\n' +
+      String.raw`
 const fs = require('node:fs');
 const net = require('node:net');
 const state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
@@ -68,24 +94,55 @@ if(args.includes('config')) {
     process.on('SIGTERM',()=>{event({kind:'stop'});server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),100).unref();});
   }
 } else {process.stderr.write('unexpected fake kubectl command');process.exit(2);}
-`.replaceAll('STATE_FILE', JSON.stringify(stateFile)).replaceAll('EVENT_FILE', JSON.stringify(eventFile)), { mode: 0o755 });
+`
+        .replaceAll('STATE_FILE', JSON.stringify(stateFile))
+        .replaceAll('EVENT_FILE', JSON.stringify(eventFile)),
+    { mode: 0o755 },
+  );
   const runner = createKubectlRunner({ binary, timeoutMs: 3000 });
   const options = { runner, stateDir, startupTimeoutMs: 6000 };
   const manager = createForwardManager(options);
   const events = async (): Promise<ForwardEvent[]> => {
     const text = await readFile(eventFile, 'utf8').catch(() => '');
-    return text.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as ForwardEvent);
+    return text
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as ForwardEvent);
   };
-  const update = async (patch: Partial<FakeState>) => { Object.assign(state, patch); await writeFile(stateFile, JSON.stringify(state)); };
-  const pointer = async (port = 8788) => JSON.parse(await readFile(join(stateDir, forwardTargetKey(target), `port-${port}.json`), 'utf8')) as ForwardPointer;
-  const cleanup = async () => { await manager.stop(target); await rm(directory, { recursive: true, force: true }); };
-  return { directory, binary, target, state, stateDir, options, manager, events, update, pointer, cleanup };
+  const update = async (patch: Partial<FakeState>) => {
+    Object.assign(state, patch);
+    await writeFile(stateFile, JSON.stringify(state));
+  };
+  const pointer = async (port = 8788) =>
+    JSON.parse(
+      await readFile(join(stateDir, forwardTargetKey(target), `port-${port}.json`), 'utf8'),
+    ) as ForwardPointer;
+  const cleanup = async () => {
+    await manager.stop(target);
+    await rm(directory, { recursive: true, force: true });
+  };
+  return {
+    directory,
+    binary,
+    target,
+    state,
+    stateDir,
+    options,
+    manager,
+    events,
+    update,
+    pointer,
+    cleanup,
+  };
 }
 
 test('concurrent callers share one detached loopback forward and stop only its authenticated owner', async (t) => {
   const f = await fixture();
   t.after(f.cleanup);
-  const results = await Promise.all(Array.from({ length: 6 }, () => createForwardManager(f.options).ensure(f.target, 8788)));
+  const results = await Promise.all(
+    Array.from({ length: 6 }, () => createForwardManager(f.options).ensure(f.target, 8788)),
+  );
   assert.equal(new Set(results).size, 1);
   assert.match(results[0]!, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(await accepts(results[0]!), true);
@@ -93,13 +150,24 @@ test('concurrent callers share one detached loopback forward and stop only its a
   assert.equal(events.filter((event) => event.kind === 'spawn').length, 1);
   const spawn = events.find((event) => event.kind === 'spawn')!;
   assert.equal(spawn.kubeconfig, f.target.kubeconfig);
-  assert.deepEqual(spawn.args?.slice(0, 4), ['--context', f.target.context, '--namespace', f.target.namespace]);
+  assert.deepEqual(spawn.args?.slice(0, 4), [
+    '--context',
+    f.target.context,
+    '--namespace',
+    f.target.namespace,
+  ]);
   assert.ok(spawn.args?.includes('127.0.0.1'));
   assert.ok(!spawn.args?.includes('0.0.0.0'));
 
   // A malicious/stale PID in saved metadata must not turn stop into kill(PID).
   const pointer = await f.pointer();
-  const statusPath = join(f.stateDir, forwardTargetKey(f.target), 'workers', pointer.workerId, 'status.json');
+  const statusPath = join(
+    f.stateDir,
+    forwardTargetKey(f.target),
+    'workers',
+    pointer.workerId,
+    'status.json',
+  );
   const status = JSON.parse(await readFile(statusPath, 'utf8')) as ForwardWorkerStatus;
   status.workerPid = process.pid;
   await writeFile(statusPath, JSON.stringify(status));
@@ -112,12 +180,15 @@ test('forward outlives the initiating CLI and is reused across independent proce
   const f = await fixture();
   t.after(f.cleanup);
   const script = join(f.directory, 'client.mjs');
-  await writeFile(script, `
+  await writeFile(
+    script,
+    `
 import {createForwardManager} from ${JSON.stringify(new URL('../src/port-forward.ts', import.meta.url).href)};
 import {createKubectlRunner} from ${JSON.stringify(new URL('../src/kubectl.ts', import.meta.url).href)};
 const manager=createForwardManager({runner:createKubectlRunner({binary:${JSON.stringify(f.binary)}}),stateDir:${JSON.stringify(f.stateDir)},startupTimeoutMs:6000});
 process.stdout.write(await manager.ensure(${JSON.stringify(f.target)},8788));
-`);
+`,
+  );
   const invoke = () => runFile(process.execPath, ['--import', tsx, script], { timeout: 18_000 });
   const [result, ...simultaneous] = await Promise.all([invoke(), invoke(), invoke()]);
   assert.ok(result);

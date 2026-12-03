@@ -13,7 +13,9 @@ import { resolve } from 'node:path';
  */
 export function configureSdkRuntime(env: NodeJS.ProcessEnv = process.env): void {
   const runtime = env.AGENTBOX_CLI_RUNTIME_DIR;
-  if (!runtime) return;
+  if (!runtime) {
+    return;
+  }
 
   const candidates = [
     {
@@ -33,14 +35,18 @@ export function configureSdkRuntime(env: NodeJS.ProcessEnv = process.env): void 
   // runtime must not leave the process with half of a new launch configuration.
   for (const { key, path, label } of pending) {
     try {
-      if (!statSync(path).isFile()) throw new Error('not a regular file');
+      if (!statSync(path).isFile()) {
+        throw new Error('not a regular file');
+      }
       accessSync(path, constants.R_OK);
     } catch {
       throw new Error(
         `The AgentBox CLI runtime identified by AGENTBOX_CLI_RUNTIME_DIR is incomplete: ${label} is not a readable file. ` +
-        `Reinstall AgentBox 0.34.0 or provide an explicit ${key} override.`,
+          `Reinstall AgentBox 0.34.0 or provide an explicit ${key} override.`,
       );
     }
   }
-  for (const { key, path } of pending) env[key] = path;
+  for (const { key, path } of pending) {
+    env[key] = path;
+  }
 }

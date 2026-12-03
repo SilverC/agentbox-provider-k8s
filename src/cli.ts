@@ -32,41 +32,89 @@ Claude/Codex account login remains: agentbox claude login / agentbox codex login
 
 async function main(): Promise<void> {
   const parsed = parseArgs({
-    allowPositionals: true, strict: true,
+    allowPositionals: true,
+    strict: true,
     options: {
-      help: { type:'boolean', short:'h' }, json: { type:'boolean' },
-      context: {type:'string'}, namespace:{type:'string'}, image:{type:'string'}, kubeconfig:{type:'string'},
-      'storage-class':{type:'string'}, 'runtime-class':{type:'string'}, 'service-account':{type:'string'},
-      'image-pull-secret':{type:'string'}, cpu:{type:'string'}, memory:{type:'string'}, disk:{type:'string'},
-      'startup-timeout':{type:'string'}, kubectl:{type:'string'},
+      help: { type: 'boolean', short: 'h' },
+      json: { type: 'boolean' },
+      context: { type: 'string' },
+      namespace: { type: 'string' },
+      image: { type: 'string' },
+      kubeconfig: { type: 'string' },
+      'storage-class': { type: 'string' },
+      'runtime-class': { type: 'string' },
+      'service-account': { type: 'string' },
+      'image-pull-secret': { type: 'string' },
+      cpu: { type: 'string' },
+      memory: { type: 'string' },
+      disk: { type: 'string' },
+      'startup-timeout': { type: 'string' },
+      kubectl: { type: 'string' },
     },
   });
-  if (parsed.values.help || parsed.positionals.length === 0) { console.log(HELP); return; }
-  if (parsed.positionals.length !== 1) throw new Error('Expected one command: configure, config, or doctor');
+  if (parsed.values.help || parsed.positionals.length === 0) {
+    console.log(HELP);
+    return;
+  }
+  if (parsed.positionals.length !== 1) {
+    throw new Error('Expected one command: configure, config, or doctor');
+  }
   const command = parsed.positionals[0];
   if (command === 'configure') {
     const v = parsed.values;
-    const mapping: Record<string,keyof ProviderConfig> = {
-      context:'context', namespace:'namespace', image:'image', kubeconfig:'kubeconfig',
-      'storage-class':'storageClass', 'runtime-class':'runtimeClass', 'service-account':'serviceAccount',
-      'image-pull-secret':'imagePullSecret', cpu:'cpu', memory:'memoryGiB', disk:'diskGiB',
-      'startup-timeout':'startupTimeoutMs', kubectl:'kubectl',
+    const mapping: Record<string, keyof ProviderConfig> = {
+      context: 'context',
+      namespace: 'namespace',
+      image: 'image',
+      kubeconfig: 'kubeconfig',
+      'storage-class': 'storageClass',
+      'runtime-class': 'runtimeClass',
+      'service-account': 'serviceAccount',
+      'image-pull-secret': 'imagePullSecret',
+      cpu: 'cpu',
+      memory: 'memoryGiB',
+      disk: 'diskGiB',
+      'startup-timeout': 'startupTimeoutMs',
+      kubectl: 'kubectl',
     };
-    const update: Record<string,string|number> = {};
-    for (const [flag,key] of Object.entries(mapping)) {
+    const update: Record<string, string | number> = {};
+    for (const [flag, key] of Object.entries(mapping)) {
       const value = v[flag as keyof typeof v];
-      if (typeof value === 'string') update[key] = ['cpu','memoryGiB','diskGiB','startupTimeoutMs'].includes(key) ? Number(value) : value;
+      if (typeof value === 'string') {
+        update[key] = ['cpu', 'memoryGiB', 'diskGiB', 'startupTimeoutMs'].includes(key)
+          ? Number(value)
+          : value;
+      }
     }
     const config = await configureProvider(update as ProviderConfig);
     console.log(`Saved ${config.context} / ${config.namespace} to ${configPath()}`);
-    console.log(config.image ? `Runtime image: ${config.image}` : 'Pass --image when creating a box, or configure a default runtime image.');
-  } else if (command === 'config') console.log(JSON.stringify(readProviderConfig(),null,2));
-  else if (command === 'doctor') {
+    console.log(
+      config.image
+        ? `Runtime image: ${config.image}`
+        : 'Pass --image when creating a box, or configure a default runtime image.',
+    );
+  } else if (command === 'config') {
+    console.log(JSON.stringify(readProviderConfig(), null, 2));
+  } else if (command === 'doctor') {
     const checks = await providerModule.doctorChecks();
-    if (parsed.values.json) console.log(JSON.stringify(checks,null,2));
-    else for (const check of checks) console.log(`[${check.status}] ${check.label}: ${check.detail}${check.hint ? `\n  ${check.hint}` : ''}`);
-    if (checks.some(check => check.status === 'fail')) process.exitCode = 1;
-  } else throw new Error(`Unknown command ${JSON.stringify(command)}. Use --help.`);
+    if (parsed.values.json) {
+      console.log(JSON.stringify(checks, null, 2));
+    } else {
+      for (const check of checks) {
+        console.log(
+          `[${check.status}] ${check.label}: ${check.detail}${check.hint ? `\n  ${check.hint}` : ''}`,
+        );
+      }
+    }
+    if (checks.some((check) => check.status === 'fail')) {
+      process.exitCode = 1;
+    }
+  } else {
+    throw new Error(`Unknown command ${JSON.stringify(command)}. Use --help.`);
+  }
 }
 
-main().catch((error: Error) => { console.error(error.message); process.exitCode = 1; });
+main().catch((error: Error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

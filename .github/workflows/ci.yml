@@ -14,7 +14,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  impact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - id: select
+        name: Select checks from verified Git history
+        run: node scripts/ci-impact.mjs select
+
   package:
+    needs: impact
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -24,14 +41,25 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npm run check
-      - run: npm run pack:check
+      - run: npm run quality
+      - name: Typecheck, test and build
+        if: needs.impact.outputs.mode == 'full'
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Verify built package with the real AgentBox CLI
+        if: needs.impact.outputs.mode == 'full'
+        run: node scripts/check-package.mjs
         env:
           AGENTBOX_K8S_CLI_SMOKE: '1'
       - name: Check runtime shell syntax
+        if: needs.impact.outputs.mode == 'full'
         run: bash -n runtime/entrypoint.sh runtime/profile.sh
 
   kind:
+    needs: impact
+    if: needs.impact.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -82,3 +110,19 @@ jobs:
       - name: Delete ephemeral cluster
         if: always()
         run: kind delete cluster --name agentbox-ci
+
+  ci-required:
+    name: CI Required
+    needs: [impact, package, kind]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Require every selected job to succeed
+        env:
+          CI_NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node scripts/ci-impact.mjs gate

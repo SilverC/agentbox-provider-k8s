@@ -80,15 +80,15 @@ box:
 
 ## What works
 
-| Operation | Behavior |
-|---|---|
-| Create, list, inspect, destroy | Namespaced Kubernetes resources, labeled per box |
-| Native terminal / shell | `kubectl exec -it`, with AgentBox's tmux session handling |
-| File transfer and workspace sync | Binary-safe streaming through `kubectl exec` |
-| Web previews and the AgentBox bridge | Supervised localhost port-forward workers |
-| Stop/start, pause/resume | Scale to zero/one; retain files and account state |
-| Pod replacement | Reuse the PVC and restart the existing control runtime |
-| CPU, memory and disk size | Set at creation; CPU/memory requests and limits, PVC disk request |
+| Operation                            | Behavior                                                          |
+| ------------------------------------ | ----------------------------------------------------------------- |
+| Create, list, inspect, destroy       | Namespaced Kubernetes resources, labeled per box                  |
+| Native terminal / shell              | `kubectl exec -it`, with AgentBox's tmux session handling         |
+| File transfer and workspace sync     | Binary-safe streaming through `kubectl exec`                      |
+| Web previews and the AgentBox bridge | Supervised localhost port-forward workers                         |
+| Stop/start, pause/resume             | Scale to zero/one; retain files and account state                 |
+| Pod replacement                      | Reuse the PVC and restart the existing control runtime            |
+| CPU, memory and disk size            | Set at creation; CPU/memory requests and limits, PVC disk request |
 
 Stopping or replacing a Pod terminates its running processes and tmux sessions.
 Resume starts new processes from retained files; it is not memory suspension.
@@ -112,19 +112,19 @@ checkout, use `node dist/cli.js configure`. It stores configuration at
 its original context, namespace, kubeconfig paths, and API endpoint so a later
 global context change cannot silently redirect operations.
 
-| Environment variable | Setting |
-|---|---|
-| `AGENTBOX_K8S_CONTEXT`, `AGENTBOX_K8S_NAMESPACE` | Cluster context and existing namespace |
-| `AGENTBOX_K8S_IMAGE` | Runtime image accessible to cluster nodes |
-| `AGENTBOX_K8S_STORAGE_CLASS` | StorageClass; omitted means cluster default |
-| `AGENTBOX_K8S_CPU`, `AGENTBOX_K8S_MEMORY_GIB`, `AGENTBOX_K8S_DISK_GIB` | New-box defaults: 2 CPU, 4 GiB memory, 20 GiB disk |
-| `AGENTBOX_K8S_RUNTIME_CLASS` | Existing RuntimeClass name |
-| `AGENTBOX_K8S_SERVICE_ACCOUNT` | Existing Pod service account; token automount is off |
-| `AGENTBOX_K8S_IMAGE_PULL_SECRET` | Existing namespace image-pull secret |
-| `AGENTBOX_K8S_KUBECTL` | kubectl executable |
-| `AGENTBOX_K8S_STARTUP_TIMEOUT_MS`, `AGENTBOX_K8S_COMMAND_TIMEOUT_MS` | Readiness and command timeout |
-| `AGENTBOX_K8S_CONFIG` | Alternative provider configuration file |
-| `KUBECONFIG` | Standard kubeconfig file or path list |
+| Environment variable                                                   | Setting                                              |
+| ---------------------------------------------------------------------- | ---------------------------------------------------- |
+| `AGENTBOX_K8S_CONTEXT`, `AGENTBOX_K8S_NAMESPACE`                       | Cluster context and existing namespace               |
+| `AGENTBOX_K8S_IMAGE`                                                   | Runtime image accessible to cluster nodes            |
+| `AGENTBOX_K8S_STORAGE_CLASS`                                           | StorageClass; omitted means cluster default          |
+| `AGENTBOX_K8S_CPU`, `AGENTBOX_K8S_MEMORY_GIB`, `AGENTBOX_K8S_DISK_GIB` | New-box defaults: 2 CPU, 4 GiB memory, 20 GiB disk   |
+| `AGENTBOX_K8S_RUNTIME_CLASS`                                           | Existing RuntimeClass name                           |
+| `AGENTBOX_K8S_SERVICE_ACCOUNT`                                         | Existing Pod service account; token automount is off |
+| `AGENTBOX_K8S_IMAGE_PULL_SECRET`                                       | Existing namespace image-pull secret                 |
+| `AGENTBOX_K8S_KUBECTL`                                                 | kubectl executable                                   |
+| `AGENTBOX_K8S_STARTUP_TIMEOUT_MS`, `AGENTBOX_K8S_COMMAND_TIMEOUT_MS`   | Readiness and command timeout                        |
+| `AGENTBOX_K8S_CONFIG`                                                  | Alternative provider configuration file              |
+| `KUBECONFIG`                                                           | Standard kubeconfig file or path list                |
 
 For AKS, reuse a working `kubectl` context with `kubelogin` on PATH. Azure CLI
 authentication can use the developer's existing `az login`; this plugin does
@@ -132,6 +132,8 @@ not create an AKS cluster or require an Azure management SDK. Detailed steps:
 [docs/aks.md](docs/aks.md).
 
 ## Development and verification
+
+Read the [development workflow](docs/development.md) for scoped checks, deslop, test review, and CI evidence.
 
 ```sh
 npm ci

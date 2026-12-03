@@ -1,4 +1,4 @@
-# Loaded by login shells. The backend also provides an explicit PATH for exec.
+# Loaded by the login shells used for provider exec and native agent sessions.
 if [ -r /etc/agentbox/box.env ]; then
   set -a
   . /etc/agentbox/box.env

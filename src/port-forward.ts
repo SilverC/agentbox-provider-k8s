@@ -52,16 +52,34 @@ export interface ForwardWorkerConfig extends ForwardPointer {
   startupTimeoutMs: number;
 }
 
-interface Pod { metadata?: { uid?: string } }
-interface LockOwner { pid: number; id: string; choosing: boolean; ticket: number; birth?: string }
+interface Pod {
+  metadata?: { uid?: string };
+}
+interface LockOwner {
+  pid: number;
+  id: string;
+  choosing: boolean;
+  ticket: number;
+  birth?: string;
+}
 
 const delay = (ms: number) => new Promise<void>((resolvePromise) => setTimeout(resolvePromise, ms));
 const UUID = /^[a-f0-9-]{36}$/;
 
 export function forwardTargetKey(target: BoxIdentity): string {
-  return createHash('sha256').update(JSON.stringify([
-    target.context, target.namespace, target.kubeconfig, target.server, target.name, target.instanceId,
-  ])).digest('hex').slice(0, 32);
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        target.context,
+        target.namespace,
+        target.kubeconfig,
+        target.server,
+        target.name,
+        target.instanceId,
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 32);
 }
 
 /** Workers only write their own unique status files; managers serialize pointer replacement. */
@@ -72,25 +90,41 @@ export async function writeForwardStatus(path: string, status: ForwardWorkerStat
 }
 
 async function readJson<T>(path: string): Promise<T | undefined> {
-  try { return JSON.parse(await readFile(path, 'utf8')) as T; }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) return undefined;
+  try {
+    return JSON.parse(await readFile(path, 'utf8')) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) {
+      return undefined;
+    }
     throw error;
   }
 }
 
 function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid < 1) return false;
-  try { process.kill(pid, 0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+  if (!Number.isInteger(pid) || pid < 1) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
 }
 
 async function processBirth(pid: number): Promise<string | undefined> {
-  if (process.platform !== 'linux') return undefined;
+  if (process.platform !== 'linux') {
+    return undefined;
+  }
   try {
     const value = await readFile(`/proc/${pid}/stat`, 'utf8');
-    return value.slice(value.lastIndexOf(')') + 2).trim().split(/\s+/)[19];
-  } catch { return undefined; }
+    return value
+      .slice(value.lastIndexOf(')') + 2)
+      .trim()
+      .split(/\s+/)[19];
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -105,7 +139,13 @@ async function withBoxLock<T>(boxDir: string, timeoutMs: number, fn: () => Promi
   await mkdir(owners, { recursive: true, mode: 0o700 });
   const id = randomUUID();
   const ownerPath = join(owners, `${id}.json`);
-  const owner: LockOwner = { pid: process.pid, id, choosing: true, ticket: 0, birth: await processBirth(process.pid) };
+  const owner: LockOwner = {
+    pid: process.pid,
+    id,
+    choosing: true,
+    ticket: 0,
+    birth: await processBirth(process.pid),
+  };
   const publish = async () => {
     const temporary = join(owners, `${id}.tmp`);
     await writeFile(temporary, JSON.stringify(owner), { mode: 0o600 });
@@ -114,14 +154,22 @@ async function withBoxLock<T>(boxDir: string, timeoutMs: number, fn: () => Promi
   const participants = async (): Promise<LockOwner[]> => {
     const result: LockOwner[] = [];
     for (const filename of await readdir(owners)) {
-      if (!/^[a-f0-9-]{36}\.json$/.test(filename)) continue;
+      if (!/^[a-f0-9-]{36}\.json$/.test(filename)) {
+        continue;
+      }
       const path = join(owners, filename);
       const peer = await readJson<LockOwner>(path);
-      if (!peer || !UUID.test(peer.id) || !Number.isSafeInteger(peer.ticket)) continue;
+      if (!peer || !UUID.test(peer.id) || !Number.isSafeInteger(peer.ticket)) {
+        continue;
+      }
       const birth = peer.birth ? await processBirth(peer.pid) : undefined;
-      const live = pidAlive(peer.pid) && (!peer.birth || birth === undefined || peer.birth === birth);
-      if (live) result.push(peer);
-      else await rm(path, { force: true }); // UUID paths are never reassigned.
+      const live =
+        pidAlive(peer.pid) && (!peer.birth || birth === undefined || peer.birth === birth);
+      if (live) {
+        result.push(peer);
+      } else {
+        await rm(path, { force: true });
+      } // UUID paths are never reassigned.
     }
     return result;
   };
@@ -132,11 +180,19 @@ async function withBoxLock<T>(boxDir: string, timeoutMs: number, fn: () => Promi
     owner.choosing = false;
     await publish();
     for (;;) {
-      const blocked = (await participants()).some((peer) => peer.id !== id && (
-        peer.choosing || (peer.ticket > 0 && (peer.ticket < owner.ticket || (peer.ticket === owner.ticket && peer.id < id)))
-      ));
-      if (!blocked) break;
-      if (Date.now() >= deadline) throw new Error(`Timed out waiting for the Kubernetes forwarding lock for ${boxDir}.`);
+      const blocked = (await participants()).some(
+        (peer) =>
+          peer.id !== id &&
+          (peer.choosing ||
+            (peer.ticket > 0 &&
+              (peer.ticket < owner.ticket || (peer.ticket === owner.ticket && peer.id < id)))),
+      );
+      if (!blocked) {
+        break;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for the Kubernetes forwarding lock for ${boxDir}.`);
+      }
       await delay(35 + Math.floor(Math.random() * 40));
     }
     return await fn();
@@ -152,14 +208,24 @@ export async function requestForwardWorker(
   method: 'status' | 'stop',
   timeoutMs = 1500,
 ): Promise<ForwardWorkerStatus | undefined> {
-  if (!Number.isInteger(status.controlPort) || status.controlPort < 1 || status.controlPort > 65535) return undefined;
-  if (status.workerId !== pointer.workerId || status.key !== pointer.key) return undefined;
+  if (
+    !Number.isInteger(status.controlPort) ||
+    status.controlPort < 1 ||
+    status.controlPort > 65535
+  ) {
+    return undefined;
+  }
+  if (status.workerId !== pointer.workerId || status.key !== pointer.key) {
+    return undefined;
+  }
   return new Promise((resolvePromise) => {
     const socket = createConnection({ host: '127.0.0.1', port: status.controlPort });
     let buffer = '';
     let done = false;
     const finish = (result?: ForwardWorkerStatus) => {
-      if (done) return;
+      if (done) {
+        return;
+      }
       done = true;
       socket.destroy();
       resolvePromise(result);
@@ -167,18 +233,39 @@ export async function requestForwardWorker(
     socket.setTimeout(timeoutMs, () => finish());
     socket.on('error', () => finish());
     socket.on('end', () => finish());
-    socket.on('connect', () => socket.write(JSON.stringify({ workerId: pointer.workerId, token: pointer.token, method }) + '\n'));
+    socket.on('connect', () =>
+      socket.write(
+        JSON.stringify({ workerId: pointer.workerId, token: pointer.token, method }) + '\n',
+      ),
+    );
     socket.on('data', (chunk: Buffer) => {
       buffer += chunk.toString('utf8');
-      if (buffer.length > 16_384) return finish();
-      if (!buffer.includes('\n')) return;
+      if (buffer.length > 16_384) {
+        return finish();
+      }
+      if (!buffer.includes('\n')) {
+        return;
+      }
       try {
-        const reply = JSON.parse(buffer.slice(0, buffer.indexOf('\n'))) as { ok?: boolean; status?: ForwardWorkerStatus };
+        const reply = JSON.parse(buffer.slice(0, buffer.indexOf('\n'))) as {
+          ok?: boolean;
+          status?: ForwardWorkerStatus;
+        };
         const value = reply.status;
-        if (reply.ok && value?.workerId === pointer.workerId && value.key === pointer.key &&
-            value.podUid === pointer.podUid && value.remotePort === pointer.remotePort) finish(value);
-        else finish();
-      } catch { finish(); }
+        if (
+          reply.ok &&
+          value?.workerId === pointer.workerId &&
+          value.key === pointer.key &&
+          value.podUid === pointer.podUid &&
+          value.remotePort === pointer.remotePort
+        ) {
+          finish(value);
+        } else {
+          finish();
+        }
+      } catch {
+        finish();
+      }
     });
   });
 }
@@ -186,35 +273,65 @@ export async function requestForwardWorker(
 async function listens(port: number): Promise<boolean> {
   return new Promise((resolvePromise) => {
     const socket = createConnection({ host: '127.0.0.1', port });
-    const finish = (value: boolean) => { socket.destroy(); resolvePromise(value); };
+    const finish = (value: boolean) => {
+      socket.destroy();
+      resolvePromise(value);
+    };
     socket.setTimeout(700, () => finish(false));
     socket.once('connect', () => finish(true));
     socket.once('error', () => finish(false));
   });
 }
 
-function validPointer(value: ForwardPointer | undefined, key: string, remotePort: number): value is ForwardPointer {
-  return value?.version === 1 && UUID.test(value.workerId) && value.key === key &&
-    value.remotePort === remotePort && typeof value.podUid === 'string' &&
-    typeof value.token === 'string' && /^[a-f0-9]{64}$/.test(value.token);
+function validPointer(
+  value: ForwardPointer | undefined,
+  key: string,
+  remotePort: number,
+): value is ForwardPointer {
+  return (
+    value?.version === 1 &&
+    UUID.test(value.workerId) &&
+    value.key === key &&
+    value.remotePort === remotePort &&
+    typeof value.podUid === 'string' &&
+    typeof value.token === 'string' &&
+    /^[a-f0-9]{64}$/.test(value.token)
+  );
 }
 
 export function createForwardManager(options: ForwardManagerOptions = {}): ForwardManager {
   const runner = options.runner ?? createKubectlRunner();
-  const root = resolve(options.stateDir ?? join(homedir(), '.agentbox', 'providers', 'kubernetes', 'forwards'));
+  const root = resolve(
+    options.stateDir ?? join(homedir(), '.agentbox', 'providers', 'kubernetes', 'forwards'),
+  );
   const startupTimeoutMs = options.startupTimeoutMs ?? 30_000;
   const lockTimeoutMs = options.lockTimeoutMs ?? Math.max(90_000, startupTimeoutMs + 15_000);
   const compiledWorker = fileURLToPath(new URL('./port-forward-worker.js', import.meta.url));
-  const workerFile = options.workerFile ?? (existsSync(compiledWorker) ? compiledWorker : fileURLToPath(new URL('./port-forward-worker.ts', import.meta.url)));
-  const workerExecArgv = options.workerExecArgv ?? (workerFile.endsWith('.ts') ? ['--import', createRequire(import.meta.url).resolve('tsx')] : []);
-  if (!(startupTimeoutMs > 0 && startupTimeoutMs <= 300_000)) throw new Error('Forward startup timeout must be between 1 and 300000 milliseconds.');
+  const workerFile =
+    options.workerFile ??
+    (existsSync(compiledWorker)
+      ? compiledWorker
+      : fileURLToPath(new URL('./port-forward-worker.ts', import.meta.url)));
+  const workerExecArgv =
+    options.workerExecArgv ??
+    (workerFile.endsWith('.ts') ? ['--import', createRequire(import.meta.url).resolve('tsx')] : []);
+  if (!(startupTimeoutMs > 0 && startupTimeoutMs <= 300_000)) {
+    throw new Error('Forward startup timeout must be between 1 and 300000 milliseconds.');
+  }
 
   function paths(boxDir: string, pointer: ForwardPointer) {
     const workerDir = join(boxDir, 'workers', pointer.workerId);
-    return { workerDir, statusPath: join(workerDir, 'status.json'), logPath: join(workerDir, 'worker.log') };
+    return {
+      workerDir,
+      statusPath: join(workerDir, 'status.json'),
+      logPath: join(workerDir, 'worker.log'),
+    };
   }
 
-  async function ownedStatus(boxDir: string, pointer: ForwardPointer): Promise<ForwardWorkerStatus | undefined> {
+  async function ownedStatus(
+    boxDir: string,
+    pointer: ForwardPointer,
+  ): Promise<ForwardWorkerStatus | undefined> {
     const status = await readJson<ForwardWorkerStatus>(paths(boxDir, pointer).statusPath);
     return status && requestForwardWorker(pointer, status, 'status');
   }
@@ -229,18 +346,27 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
       await delay(60);
       status = await readJson<ForwardWorkerStatus>(file);
     }
-    if (!status || status.state === 'stopped' || status.state === 'failed') return;
+    if (!status || status.state === 'stopped' || status.state === 'failed') {
+      return;
+    }
     const live = await requestForwardWorker(pointer, status, 'status');
     if (!live) {
       // A stale/reused PID cannot authorize a signal. The authenticated worker
       // endpoint is the sole owner of the subprocess we are allowed to stop.
-      if (await listens(status.controlPort)) throw new Error('The saved Kubernetes forward control endpoint did not prove ownership; no process was stopped.');
+      if (await listens(status.controlPort)) {
+        throw new Error(
+          'The saved Kubernetes forward control endpoint did not prove ownership; no process was stopped.',
+        );
+      }
       return;
     }
     const stopped = await requestForwardWorker(pointer, live, 'stop', 8000);
     if (stopped?.state !== 'stopped' && stopped?.state !== 'failed') {
       const after = await readJson<ForwardWorkerStatus>(file);
-      if (after?.workerId !== pointer.workerId || (after.state !== 'stopped' && after.state !== 'failed')) {
+      if (
+        after?.workerId !== pointer.workerId ||
+        (after.state !== 'stopped' && after.state !== 'failed')
+      ) {
         throw new Error('The Kubernetes port-forward worker did not confirm shutdown.');
       }
     }
@@ -251,7 +377,9 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
     const workload = await runner.json(['get', 'statefulset', target.name, '-o', 'json'], target);
     const pod = await runner.json<Pod>(['get', 'pod', `${target.name}-0`, '-o', 'json'], target);
     assertRunningPod(workload, pod, target);
-    if (!pod.metadata?.uid) throw new Error(`Kubernetes pod ${target.name}-0 has no UID.`);
+    if (!pod.metadata?.uid) {
+      throw new Error(`Kubernetes pod ${target.name}-0 has no UID.`);
+    }
     return pod.metadata.uid;
   }
 
@@ -260,12 +388,15 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
     const statusPath = paths(boxDir, pointer).statusPath;
     while (Date.now() < deadline) {
       const status = await readJson<ForwardWorkerStatus>(statusPath);
-      if (status?.workerId === pointer.workerId && (status.state === 'failed' || status.state === 'stopped')) {
+      if (
+        status?.workerId === pointer.workerId &&
+        (status.state === 'failed' || status.state === 'stopped')
+      ) {
         throw new Error(status.error ?? 'Kubernetes port-forward stopped before becoming ready.');
       }
       if (status?.state === 'ready' && status.localPort) {
         const live = await requestForwardWorker(pointer, status, 'status');
-        if (live?.state === 'ready' && live.localPort && await listens(live.localPort)) {
+        if (live?.state === 'ready' && live.localPort && (await listens(live.localPort))) {
           return `http://127.0.0.1:${live.localPort}`;
         }
       }
@@ -274,8 +405,14 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
     throw new Error(`Kubernetes port-forward did not become ready within ${startupTimeoutMs}ms.`);
   }
 
-  async function forward(target: BoxIdentity, remotePort: number, replace: boolean): Promise<string> {
-    if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) throw new Error('Remote port must be an integer from 1 to 65535.');
+  async function forward(
+    target: BoxIdentity,
+    remotePort: number,
+    replace: boolean,
+  ): Promise<string> {
+    if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
+      throw new Error('Remote port must be an integer from 1 to 65535.');
+    }
     const key = forwardTargetKey(target);
     const boxDir = join(root, key);
     return withBoxLock(boxDir, lockTimeoutMs, async () => {
@@ -285,18 +422,28 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
       if (validPointer(previous, key, remotePort)) {
         if (!replace && previous.podUid === podUid) {
           const status = await ownedStatus(boxDir, previous);
-          if (status?.state === 'ready' && status.localPort && await listens(status.localPort)) return `http://127.0.0.1:${status.localPort}`;
+          if (status?.state === 'ready' && status.localPort && (await listens(status.localPort))) {
+            return `http://127.0.0.1:${status.localPort}`;
+          }
           if (status?.state === 'starting') {
-            try { return await waitReady(boxDir, previous); }
-            catch { /* Stop the authenticated old worker before replacing it. */ }
+            try {
+              return await waitReady(boxDir, previous);
+            } catch {
+              /* Stop the authenticated old worker before replacing it. */
+            }
           }
         }
         await stopOwned(boxDir, previous);
       }
 
       const pointer: ForwardPointer = {
-        version: 1, workerId: randomUUID(), token: randomBytes(32).toString('hex'),
-        key, podUid, remotePort, createdAt: Date.now(),
+        version: 1,
+        workerId: randomUUID(),
+        token: randomBytes(32).toString('hex'),
+        key,
+        podUid,
+        remotePort,
+        createdAt: Date.now(),
       };
       const { workerDir, statusPath, logPath } = paths(boxDir, pointer);
       await mkdir(workerDir, { recursive: true, mode: 0o700 });
@@ -306,26 +453,41 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
       let spawnError: Error | undefined;
       try {
         child = spawn(process.execPath, [...workerExecArgv, workerFile], {
-          detached: true, stdio: ['pipe', log.fd, log.fd], windowsHide: true,
+          detached: true,
+          stdio: ['pipe', log.fd, log.fd],
+          windowsHide: true,
         });
-        child.once('error', (error) => { spawnError = error; });
+        child.once('error', (error) => {
+          spawnError = error;
+        });
         child.stdin?.on('error', () => {});
-        const config: ForwardWorkerConfig = { ...pointer, target, binary: runner.binary, statusPath, startupTimeoutMs };
+        const config: ForwardWorkerConfig = {
+          ...pointer,
+          target,
+          binary: runner.binary,
+          statusPath,
+          startupTimeoutMs,
+        };
         child.stdin?.end(JSON.stringify(config));
         child.unref();
         await log.close();
         const result = await waitReady(boxDir, pointer);
-        if (spawnError) throw spawnError;
+        if (spawnError) {
+          throw spawnError;
+        }
         return result;
       } catch (error) {
         await log.close().catch(() => {});
-        try { await stopOwned(boxDir, pointer); }
-        catch {
-          // This handle belongs to the child just spawned by THIS invocation;
-          // unlike a PID from disk, it cannot authorize killing another job.
-          if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+        try {
+          await stopOwned(boxDir, pointer);
+        } catch {
+          /* Fall back to this invocation's child handle below. */
         }
-        if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+        // This handle belongs to the child just spawned by this invocation;
+        // unlike a PID from disk, it cannot authorize killing another job.
+        if (child && child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGTERM');
+        }
         await rm(pointerFile, { force: true });
         throw spawnError ?? error;
       }
@@ -341,10 +503,14 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
       await withBoxLock(boxDir, lockTimeoutMs, async () => {
         for (const filename of await readdir(boxDir)) {
           const match = /^port-(\d+)\.json$/.exec(filename);
-          if (!match) continue;
+          if (!match) {
+            continue;
+          }
           const path = join(boxDir, filename);
           const pointer = await readJson<ForwardPointer>(path);
-          if (validPointer(pointer, key, Number(match[1]))) await stopOwned(boxDir, pointer);
+          if (validPointer(pointer, key, Number(match[1]))) {
+            await stopOwned(boxDir, pointer);
+          }
           await rm(path, { force: true });
         }
       });
