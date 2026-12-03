@@ -16,7 +16,7 @@ import { decodeIdentity } from '../../src/identity.js';
 import { createKubectlRunner } from '../../src/kubectl.js';
 import { resourceNames } from '../../src/manifests.js';
 import { createForwardManager } from '../../src/port-forward.js';
-import type { BoxIdentity } from '../../src/types.js';
+import { CONTAINER_NAME, type BoxIdentity } from '../../src/types.js';
 
 const runFile = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -320,9 +320,18 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
         assert.equal(await exec(sdkHandle, 'cat /workspace/tracked.txt'), 'uncommitted tracked edit');
         assert.equal(await exec(sdkHandle, 'cat /workspace/untracked.txt'), 'untracked fixture');
         assert.equal(await exec(sdkHandle, 'stat -c "%U:%G:%a" /run/agentbox/agent.env'), 'vscode:vscode:600');
-        assert.equal(await exec(sdkHandle, '. /etc/agentbox/box.env; printf "%s:%s:%s:%s:%s" ' +
-          '"$AGENTBOX_BOX_ID" "$AGENTBOX_BOX_KIND" "$AGENTBOX_CREDENTIAL_SYNC" "$AGENTBOX_LAUNCH_DOCKERD" "$AGENTBOX_VNC_ENABLED"'),
-        `${created.id}:cloud:0:0:0`);
+        // SDK 4.6 persists identity in the login-shell file, while daemon flags
+        // are exported to bootstrap and credentialSync is in the Pod's env.
+        assert.equal(await exec(sdkHandle, '. /etc/agentbox/box.env; printf "%s:%s" ' +
+          '"$AGENTBOX_BOX_ID" "$AGENTBOX_BOX_KIND"'), `${created.id}:cloud`);
+        const sdkIdentity = decodeIdentity(sdkHandle.sandboxId);
+        const workload = await runner.json<{
+          spec: { template: { spec: { containers: Array<{ name: string; env?: Array<{ name: string; value?: string }> }> } } };
+        }>(['get', 'statefulset', sdkIdentity.name, '-o', 'json'], sdkIdentity);
+        assert.equal(workload.spec.template.spec.containers.find(container => container.name === CONTAINER_NAME)
+          ?.env?.find(variable => variable.name === 'AGENTBOX_CREDENTIAL_SYNC')?.value, '0');
+        assert.ok(logs.some(line => line.includes('dockerd=disabled') && line.includes('vnc=disabled')),
+          'The actual bootstrap must report Docker-in-Docker and VNC disabled');
         const health = await eventually(() => relayJson<{
           ok: boolean; boxes: number; cliEntry: boolean; version: string; pid: number;
         }>('/healthz'), value => value.ok && value.boxes >= 1 && value.cliEntry, 30_000);
@@ -330,14 +339,17 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
         assert.ok(Number.isSafeInteger(health.pid) && health.pid > 0);
         const registered = await eventually(async () => {
           const registration = await relayJson<{
-            boxes: Array<{ boxId: string; name: string; worktrees: Array<{ branch: string; hostMainRepo: string }> }>;
+            boxes: Array<{ boxId: string; name: string; projectIndex?: number }>;
           }>('/admin/registry');
           return registration.boxes.find(box => box.boxId === created!.id);
-        }, box => Boolean(box?.worktrees.some(worktree =>
-          worktree.branch === 'agentbox/sdk-smoke' && worktree.hostMainRepo === fixture)), 45_000);
+        }, box => box !== undefined, 30_000);
         assert.ok(registered, 'SDK create must actually register the box; a caught registration error is a test failure');
         assert.equal(registered.name, 'sdk-smoke');
-        assert.ok(registered.worktrees.some(worktree => worktree.branch === 'agentbox/sdk-smoke' && worktree.hostMainRepo === fixture));
+        assert.equal(registered.projectIndex, created.projectIndex);
+        // The pinned SDK's classic host registration does not send worktrees;
+        // workspace contents/branch are verified in-box, and its host path in
+        // the BoxRecord, instead of asserting a control-plane-only wire field.
+        assert.equal(created.workspacePath, fixture);
         assert.ok(!logs.some(line => /relay ensure failed/i.test(line)), 'Cold relay startup must succeed rather than be swallowed by the SDK');
         const sdkBridge = await bridge(sdkHandle, created.cloud.bridgeToken);
         assert.equal((await fetch(`${sdkBridge}/bridge/healthz`, { signal: AbortSignal.timeout(3000) })).status, 401);
@@ -347,6 +359,7 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
         created = await provider.start(created);
         assert.equal(await exec(sdkHandle, 'cat /workspace/tracked.txt'), 'uncommitted tracked edit');
         assert.equal(await exec(sdkHandle, 'stat -c "%U:%G:%a" /run/agentbox/agent.env'), 'vscode:vscode:600');
+        assert.equal(await exec(sdkHandle, 'printf "%s" "$AGENTBOX_CREDENTIAL_SYNC"', 'root'), '0');
         await bridge(sdkHandle, created.cloud!.bridgeToken!);
         await provider.destroy(created);
         const destroyedId = created.id;
