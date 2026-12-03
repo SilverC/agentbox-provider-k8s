@@ -6,11 +6,12 @@ Build from the repository root:
 docker build -f runtime/Dockerfile -t agentbox-k8s-runtime:0.1.0 .
 ```
 
-The image uses the official `node:24-bookworm-slim` base. The base tag and apt
-security updates may change; the AgentBox runtime artifact is pinned exactly
-to `@madarco/agentbox@0.34.0`. `fetch-runtime.mjs` verifies its SHA-512 integrity
-before extracting an explicit allowlist. It does not install or execute the
-downloaded npm package.
+The image uses the official `node:24-bookworm-slim` base pinned by digest.
+The build context includes only the runtime files and license explicitly listed
+in `.dockerignore`. Debian apt packages still resolve at build time.
+The AgentBox runtime artifact is pinned exactly to `@madarco/agentbox@0.34.0`.
+`fetch-runtime.mjs` verifies its SHA-512 integrity before extracting an explicit
+allowlist. It does not install or execute the downloaded npm package.
 
 ## Image contract
 
@@ -83,7 +84,7 @@ created/synchronized at runtime and retained in the user's PVC.
   and upstream setup/identity skill documents. VNC, browser and Docker helpers
   are not extracted.
 - Upstream MIT notice: [LICENSE.agentbox](LICENSE.agentbox), copied into
-  `/usr/local/share/licenses/agentbox/LICENSE`. This provider's GPL-2.0 license
+  `/usr/local/share/licenses/agentbox/LICENSE`. This provider's GPL-3.0-only license
   is copied into `/usr/local/share/licenses/agentbox-provider-k8s/LICENSE`.
 
 The image records the artifact metadata at

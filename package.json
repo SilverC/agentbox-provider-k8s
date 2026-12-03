@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Kubernetes and AKS provider for AgentBox with persistent workspaces and native account sessions",
   "type": "module",
-  "license": "GPL-2.0-only",
+  "license": "GPL-3.0-only",
   "engines": {
     "node": ">=22.12.0"
   },

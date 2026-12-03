@@ -93,6 +93,12 @@ The [runtime contract](../runtime/README.md), [AKS guide](aks.md), and
 [account guide](auth.md) own their detailed procedures and limits. Do not copy
 their inventories into a separate architecture or per-change flow document.
 
+On failure or timeout, the [kubectl runner](../src/kubectl.ts) cancels local
+input/output transfers and terminates its owned child, allowing a two-second
+grace before forceful termination. A credential helper retaining inherited pipes
+cannot keep the caller waiting. Detached helper process trees remain the
+authentication plugin's responsibility.
+
 ## Review the final change
 
 Apply deslop and test-audit to the selected scope, then freeze the diff for a fresh

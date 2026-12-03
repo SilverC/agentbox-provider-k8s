@@ -51,13 +51,25 @@ export function createKubectlRunner(
     });
     let failure: Error | undefined;
     let killTimer: NodeJS.Timeout | undefined;
+    const transfersAbort = new AbortController();
     const fail = (error: Error): void => {
-      failure ??= error;
-      child.kill('SIGTERM');
-      killTimer ??= setTimeout(() => {
-        child.kill('SIGKILL');
-      }, 2000);
-      killTimer.unref();
+      if (failure) {
+        return;
+      }
+      failure = error;
+      // Credential helpers may inherit kubectl's pipes and outlive it. Abort
+      // local transfers too, so their open descriptors cannot defeat the timeout.
+      transfersAbort.abort();
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM');
+        killTimer = setTimeout(() => {
+          child.kill('SIGKILL');
+        }, 2000);
+        killTimer.unref();
+      }
     };
     const timer = setTimeout(
       () => fail(new Error(`kubectl ${args[0] ?? 'command'} timed out after ${timeoutMs}ms`)),
@@ -81,10 +93,9 @@ export function createKubectlRunner(
     const transfers: Promise<void>[] = [];
     if (opts.outputFile) {
       transfers.push(
-        pipeline(
-          child.stdout,
-          createWriteStream(opts.outputFile, { flags: 'wx', mode: 0o600 }),
-        ).catch((error: Error) => {
+        pipeline(child.stdout, createWriteStream(opts.outputFile, { flags: 'wx', mode: 0o600 }), {
+          signal: transfersAbort.signal,
+        }).catch((error: Error) => {
           fail(error);
         }),
       );
@@ -93,13 +104,13 @@ export function createKubectlRunner(
     }
     if (opts.inputFile) {
       transfers.push(
-        pipeline(createReadStream(opts.inputFile), child.stdin).catch(
-          (error: NodeJS.ErrnoException) => {
-            if (error.code !== 'EPIPE') {
-              fail(error);
-            }
-          },
-        ),
+        pipeline(createReadStream(opts.inputFile), child.stdin, {
+          signal: transfersAbort.signal,
+        }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'EPIPE') {
+            fail(error);
+          }
+        }),
       );
     } else {
       child.stdin.on('error', (error: NodeJS.ErrnoException) => {
@@ -111,12 +122,13 @@ export function createKubectlRunner(
     }
     const exitCode = await new Promise<number>((resolve) => {
       child.on('error', (error: NodeJS.ErrnoException) => {
-        failure =
+        fail(
           error.code === 'ENOENT'
             ? new Error(
                 `Cannot find kubectl executable ${JSON.stringify(binary)}. Install kubectl or set AGENTBOX_K8S_KUBECTL.`,
               )
-            : error;
+            : error,
+        );
       });
       child.on('close', (code) => resolve(code ?? 1));
     });
