@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -422,7 +422,7 @@ test(
       });
 
       await t.test(
-        'actual SDK create seeds a Git workspace and starts a capable cold host relay',
+        'actual SDK create seeds native accounts and a Git workspace with a capable cold host relay',
         {
           timeout: 6 * 60_000,
         },
@@ -447,6 +447,32 @@ test(
             'The provider must derive the real CLI entry from its normal runtime stamp',
           );
           await assertNoExistingRelay();
+          // Never inspect or overwrite a developer's account/configuration files.
+          // The SDK uses the real home, so this scenario requires disposable CI state.
+          for (const path of [
+            '.claude',
+            '.claude.json',
+            '.codex',
+            '.agentbox/accounts.json',
+            '.agentbox/auth.json',
+            '.agentbox/credentials',
+            '.agentbox/secrets.env',
+            '.agentbox/claude-credentials.json',
+            '.agentbox/codex-credentials.json',
+          ]) {
+            try {
+              await lstat(join(homedir(), path));
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                continue;
+              }
+              throw error;
+            }
+            assert.fail(`SDK account integration requires a clean CI home; ${path} exists`);
+          }
+          for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY']) {
+            assert.ok(!process.env[key], `SDK account integration must not use ${key}`);
+          }
 
           const relayPort = await unusedPort();
           const relayUrl = `http://127.0.0.1:${relayPort}`;
@@ -464,6 +490,56 @@ test(
           let created: BoxRecord | undefined;
           let attemptedCreate = false;
           const logs: string[] = [];
+          const hostFixtures: string[] = [];
+          const credentials = [
+            {
+              agent: 'claude',
+              path: '/home/vscode/.claude/.credentials.json',
+              contents: `${JSON.stringify({
+                claudeAiOauth: {
+                  accessToken: 'synthetic-claude-access-token',
+                  refreshToken: 'synthetic-claude-refresh-token',
+                  expiresAt: 4_102_444_800_000,
+                  accountUuid: 'synthetic-claude-account',
+                },
+              })}\n`,
+            },
+            {
+              agent: 'codex',
+              path: '/home/vscode/.codex/auth.json',
+              contents: `${JSON.stringify({
+                tokens: {
+                  access_token: 'synthetic-codex-access-token',
+                  refresh_token: 'synthetic-codex-refresh-token',
+                  account_id: 'synthetic-codex-account',
+                },
+              })}\n`,
+            },
+          ];
+          async function writeHostFixture(path: string, contents: string): Promise<void> {
+            const file = await open(path, 'wx', 0o600);
+            hostFixtures.push(path);
+            try {
+              await file.writeFile(contents);
+            } finally {
+              await file.close();
+            }
+          }
+          async function assertCredentials(handle: CloudHandle): Promise<void> {
+            for (const credential of credentials) {
+              const result = await backend.exec(handle, `cat ${credential.path}`);
+              assert.equal(result.exitCode, 0, result.stderr || result.stdout);
+              assert.equal(
+                result.stdout,
+                credential.contents,
+                `${credential.agent} credential bytes`,
+              );
+              assert.equal(
+                await exec(handle, `stat -Lc "%U:%G:%a" ${credential.path}`),
+                'vscode:vscode:600',
+              );
+            }
+          }
           async function relayJson<T>(path: string): Promise<T> {
             const response = await fetch(`${relayUrl}${path}`, {
               signal: AbortSignal.timeout(3000),
@@ -479,10 +555,54 @@ test(
               0,
               'SDK integration requires a disposable home with no existing AgentBox boxes',
             );
+            await mkdir(join(homedir(), '.agentbox'), { recursive: true });
+            for (const credential of credentials) {
+              await writeHostFixture(
+                join(homedir(), '.agentbox', `${credential.agent}-credentials.json`),
+                credential.contents,
+              );
+            }
+            await writeHostFixture(
+              join(homedir(), '.claude.json'),
+              JSON.stringify({
+                theme: 'light',
+                installMethod: 'npm',
+                hasCompletedOnboarding: true,
+              }),
+            );
             provider = createKubernetesProviderModule({
               runner,
               resolveConfig: async () => config,
               forwards,
+              backend: {
+                ...backend,
+                async provision(request) {
+                  const handle = await backend.provision(request);
+                  handles.push(handle);
+                  identities.push(decodeIdentity(handle.sandboxId));
+                  // An existing binary bypasses the installer's separate credential
+                  // fallback, exposing the cloud stager regression. Only the agent
+                  // executables/post-install layout are fixtures; credentials must
+                  // arrive through the actual SDK and Kubernetes upload/extract path.
+                  for (const { agent } of credentials) {
+                    await uploadText(
+                      handle,
+                      `#!/bin/sh\nprintf '%s\\n' 'synthetic-${agent}-binary'\n`,
+                      `/home/vscode/.local/bin/${agent}`,
+                    );
+                  }
+                  await exec(
+                    handle,
+                    'chmod 0755 /home/vscode/.local/bin/claude /home/vscode/.local/bin/codex && ' +
+                      'mkdir -p /home/vscode/.claude /home/vscode/.codex ' +
+                      '/home/vscode/.agentbox-creds/claude /home/vscode/.agentbox-creds/codex && ' +
+                      'ln -s /home/vscode/.agentbox-creds/claude/.credentials.json /home/vscode/.claude/.credentials.json && ' +
+                      'ln -s /home/vscode/.agentbox-creds/codex/auth.json /home/vscode/.codex/auth.json && ' +
+                      'ln -s /home/vscode/.claude/_claude.json /home/vscode/.claude.json',
+                  );
+                  return handle;
+                },
+              },
             }).provider;
             const plugins = await runFile(process.execPath, [cliEntry, 'plugin', 'list'], {
               timeout: 30_000,
@@ -520,7 +640,8 @@ test(
               projectRoot: fixture,
               name: 'sdk-smoke',
               image,
-              agents: [],
+              agents: ['claude', 'codex'],
+              // Initial account seeding is independent of the live credential watcher.
               credentialSync: false,
               persistent: false,
               withPlaywright: false,
@@ -530,12 +651,20 @@ test(
             });
             created = built.record;
             assert.equal(created.provider, 'kubernetes');
-            assert.deepEqual(created.agents, []);
+            assert.deepEqual(created.agents, ['claude', 'codex']);
             assert.ok(created.cloud?.sandboxId);
             assert.ok(created.cloud.bridgeToken);
             const sdkHandle = { sandboxId: created.cloud.sandboxId };
-            handles.push(sdkHandle);
-            identities.push(decodeIdentity(sdkHandle.sandboxId));
+            await assertCredentials(sdkHandle);
+            const claudeConfig = JSON.parse(
+              await exec(sdkHandle, 'cat /home/vscode/.claude.json'),
+            ) as { theme?: string; installMethod?: string };
+            assert.equal(claudeConfig.theme, 'light');
+            assert.equal(claudeConfig.installMethod, 'native');
+            assert.ok(
+              !logs.some((line) => line.includes('no host credential stager')),
+              'Selected native agents must have their SDK credential stagers registered',
+            );
             assert.equal(
               await exec(sdkHandle, 'git -C /workspace branch --show-current'),
               'agentbox/sdk-smoke',
@@ -635,6 +764,7 @@ test(
             await provider.stop(created);
             assert.equal(await backend.state(sdkHandle), 'stopped');
             created = await provider.start(created);
+            await assertCredentials(sdkHandle);
             assert.equal(
               await exec(sdkHandle, 'cat /workspace/tracked.txt'),
               'uncommitted tracked edit',
@@ -687,6 +817,9 @@ test(
               } else {
                 process.env[key] = value;
               }
+            }
+            for (const path of hostFixtures) {
+              await rm(path, { force: true });
             }
           }
         },
