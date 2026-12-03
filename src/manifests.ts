@@ -175,8 +175,8 @@ export function buildManifests(
               securityContext: { runAsUser: 0, runAsGroup: 0 },
               command: ['bash', '-lc', [
                 'set -eu',
-                `mkdir -p ${DATA_ROOT}/home ${DATA_ROOT}/workspace`,
-                `chown "$(id -u vscode):$(id -g vscode)" ${DATA_ROOT}/home ${DATA_ROOT}/workspace`,
+                `mkdir -p ${DATA_ROOT}/home ${DATA_ROOT}/workspace ${DATA_ROOT}/run`,
+                `chown "$(id -u vscode):$(id -g vscode)" ${DATA_ROOT}/home ${DATA_ROOT}/workspace ${DATA_ROOT}/run`,
               ].join('; ')],
               volumeMounts,
             }],
@@ -192,6 +192,7 @@ export function buildManifests(
                 ...volumeMounts,
                 { name: DATA_VOLUME, mountPath: BOX_HOME, subPath: 'home' },
                 { name: DATA_VOLUME, mountPath: '/workspace', subPath: 'workspace' },
+                { name: DATA_VOLUME, mountPath: '/run/agentbox', subPath: 'run' },
               ],
               readinessProbe: {
                 exec: { command: ['bash', '-lc', readyCommand] },

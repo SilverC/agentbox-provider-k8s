@@ -5,6 +5,10 @@ not provision or reconfigure an AKS cluster. An administrator must provide the
 namespace, appropriate access, working persistent storage and a runtime image
 the AKS nodes can pull.
 
+A separate namespace for each developer is recommended. Automatic orphan pruning
+is intentionally unsupported because shared namespace listings can include other
+developers' boxes.
+
 ## Authenticate the local CLI
 
 Use your organization's existing AKS login procedure. A common Azure CLI flow

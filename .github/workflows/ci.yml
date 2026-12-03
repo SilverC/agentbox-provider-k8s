@@ -46,6 +46,15 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Install real AgentBox CLI for SDK smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          agentbox_cli_prefix="$RUNNER_TEMP/agentbox-cli-sdk"
+          npm install --no-audit --no-fund --prefix "$agentbox_cli_prefix" @madarco/agentbox@0.34.0
+          node "$agentbox_cli_prefix/node_modules/@madarco/agentbox/bin/agentbox.js" plugin add "$GITHUB_WORKSPACE" --yes
+          printf 'AGENTBOX_CLI_RUNTIME_DIR=%s\n' "$agentbox_cli_prefix/node_modules/@madarco/agentbox/runtime" >> "$GITHUB_ENV"
+          printf 'AGENTBOX_CLI_VERSION=0.34.0\n' >> "$GITHUB_ENV"
       - name: Install pinned kind and kubectl
         shell: bash
         run: |
@@ -63,7 +72,7 @@ jobs:
           docker build -f runtime/Dockerfile -t "$AGENTBOX_K8S_IMAGE" .
           kind create cluster --name agentbox-ci --image kindest/node:v1.34.0 --wait 120s
           kind load docker-image "$AGENTBOX_K8S_IMAGE" --name agentbox-ci
-      - name: Exercise real Kubernetes lifecycle and bridge recovery
+      - name: Exercise SDK create, cold relay and Kubernetes recovery
         run: npm run test:integration
       - name: Kubernetes diagnostics
         if: failure()

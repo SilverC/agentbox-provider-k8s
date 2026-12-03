@@ -9,8 +9,9 @@ fi
 data=/var/lib/agentbox-data
 box_home=/home/vscode
 defaults=/usr/local/share/agentbox-k8s/home
+rm -f /run/agentbox-k8s-ready
 
-# The Pod's initContainer creates the two subPath roots before this container
+# The Pod's initContainer creates the subPath roots before this container
 # starts. These mkdir calls also permit a plain `docker run` smoke test.
 install -d -m 0755 -o vscode -g vscode "$box_home" /workspace /run/agentbox /var/log/agentbox
 mkdir -p "$data"
@@ -21,6 +22,13 @@ for directory in "$box_home/.local" "$box_home/.local/bin" "$box_home/.local/sha
   fi
 done
 
+# /run/agentbox is a PVC subPath directory, so the SDK can atomically replace
+# agent.env in place. Preserve only that regular file, including its owner and
+# mode; sockets, relay.env, temporary files and subdirectories are regenerated.
+# find does not follow symlinks, including a stale symlink named agent.env.
+find /run/agentbox -mindepth 1 -maxdepth 1 \
+  ! \( -name agent.env -type f \) -exec rm -rf -- {} +
+
 # Never replace a user's dotfiles or recursively chown their home/workspace.
 # The marker records completion, so later boots do not re-seed an existing home.
 if [[ ! -e "$box_home/.agentbox-k8s-home-initialized" ]]; then
@@ -29,7 +37,7 @@ if [[ ! -e "$box_home/.agentbox-k8s-home-initialized" ]]; then
 fi
 
 # Keep supervisor state and generated box.env across Pod recreation as well.
-# Runtime PID files remain under /run; a stopped Pod still loses all processes.
+# A stopped Pod still loses all processes; its runtime files were cleared above.
 for pair in "state:/var/lib/agentbox" "config:/etc/agentbox"; do
   subdir=${pair%%:*}
   target=${pair#*:}

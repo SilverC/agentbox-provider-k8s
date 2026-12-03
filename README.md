@@ -49,9 +49,14 @@ The namespace must already exist. A cluster administrator can adapt
 For a private image, configure an existing namespace image-pull secret with
 `--image-pull-secret NAME`.
 
+A separate namespace for each developer is recommended. Automatic orphan pruning
+is intentionally unsupported because shared namespace listings can include other
+developers' boxes.
+
 Sign in with the ordinary account flow, then launch the native terminal agent:
 
 ```sh
+cd /path/to/your/project
 agentbox claude login
 agentbox claude --provider kubernetes
 
@@ -87,7 +92,9 @@ box:
 
 Stopping or replacing a Pod terminates its running processes and tmux sessions.
 Resume starts new processes from retained files; it is not memory suspension.
-The runtime preserves `/home/vscode`, `/workspace`, and AgentBox control state.
+The runtime preserves `/home/vscode`, `/workspace`, AgentBox control state,
+and its generated `agent.env` settings. Other files in `/run/agentbox` are cleared
+at boot.
 System packages installed into the writable container layer are lost on
 replacement; bake them into the runtime image.
 
@@ -130,22 +137,38 @@ not create an AKS cluster or require an Azure management SDK. Detailed steps:
 npm ci
 npm run check
 npm run pack:check
+```
+
+Run the full integration suite in a disposable Linux runner or VM with Docker,
+kind, kubectl, and fresh AgentBox state. It starts the actual AgentBox host relay;
+the suite refuses to run alongside existing boxes or a running relay.
+
+```sh
+agentbox_test_cli="$(mktemp -d)"
+npm install --prefix "$agentbox_test_cli" --no-audit --no-fund @madarco/agentbox@0.34.0
+node "$agentbox_test_cli/node_modules/@madarco/agentbox/bin/agentbox.js" plugin add "$PWD" --yes
 
 docker build -f runtime/Dockerfile -t agentbox-k8s-runtime:ci .
-kind create cluster --name agentbox-ci
+kind create cluster --name agentbox-ci --image kindest/node:v1.34.0 --wait 120s
 kind load docker-image agentbox-k8s-runtime:ci --name agentbox-ci
+AGENTBOX_CLI_RUNTIME_DIR="$agentbox_test_cli/node_modules/@madarco/agentbox/runtime" \
+AGENTBOX_CLI_VERSION=0.34.0 \
 AGENTBOX_K8S_INTEGRATION=1 \
 AGENTBOX_K8S_CONTEXT=kind-agentbox-ci \
 AGENTBOX_K8S_IMAGE=agentbox-k8s-runtime:ci \
   npm run test:integration
 kind delete cluster --name agentbox-ci
+rm -rf -- "$agentbox_test_cli"
 ```
 
 The integration suite requires a localhost kind API endpoint and creates its
 own temporary namespace. It checks real provisioning, both execution users,
 byte-exact transfer, independent boxes, stopped-box discovery, retained files
-and npm-installed binaries, authenticated bridge recovery after Pod deletion,
-and complete PVC cleanup. It uses synthetic bridge tokens and no model account.
+and npm-installed binaries, retained `agent.env` with transient runtime cleanup,
+authenticated bridge recovery after Pod deletion, and complete PVC cleanup.
+It also creates a box through the full provider SDK with the packaged AgentBox
+relay. It uses synthetic bridge tokens and no model account; live login and
+hosted connector access remain manual acceptance checks.
 The package check installs the packed artifact into an isolated directory and
 checks its import and CLI entrypoint. CI additionally registers and lists the
 packed plugin with the actual AgentBox 0.34.0 CLI in an ephemeral Docker container.

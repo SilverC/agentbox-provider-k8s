@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import type { CloudHandle } from '@madarco/agentbox-provider-sdk';
+import type { BoxRecord, CloudHandle, Provider } from '@madarco/agentbox-provider-sdk';
 import { createKubernetesBackend } from '../../src/backend.js';
 import { resolveConfig } from '../../src/config.js';
 import { decodeIdentity } from '../../src/identity.js';
@@ -19,6 +20,34 @@ import type { BoxIdentity } from '../../src/types.js';
 
 const runFile = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+
+async function unusedPort(): Promise<number> {
+  const listener = createServer();
+  await new Promise<void>((resolveListen, reject) => {
+    listener.once('error', reject);
+    listener.listen(0, '127.0.0.1', resolveListen);
+  });
+  const address = listener.address();
+  assert.ok(address && typeof address !== 'string');
+  await new Promise<void>((resolveClose, reject) => listener.close(error => error ? reject(error) : resolveClose()));
+  return address.port;
+}
+
+async function assertNoExistingRelay(): Promise<void> {
+  // Upstream state is rooted in os.homedir(), with no general state-dir
+  // override. This smoke test belongs in a disposable CI home, not a user's
+  // active AgentBox session. Do not rewrite HOME or stop an incumbent relay.
+  for (const name of ['relay.pid', 'hub.pid']) {
+    let text: string;
+    try { text = await readFile(join(homedir(), '.agentbox', name), 'utf8'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+    const pid = Number(text.trim());
+    if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+    try { process.kill(pid, 0); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') continue; throw error; }
+    assert.fail(`SDK integration requires a clean CI home; an existing AgentBox process is running (${name})`);
+  }
+}
 
 async function eventually<T>(check: () => Promise<T>, accept: (value: T) => boolean, timeoutMs = 120_000): Promise<T> {
   const until = Date.now() + timeoutMs;
@@ -55,6 +84,7 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
   const backend = createKubernetesBackend({ runner, resolveConfig: async () => config, forwards });
   const handles: CloudHandle[] = [];
   const identities: BoxIdentity[] = [];
+  const providerConfigPath = join(temporary, 'provider-config.json');
   let namespaceCreated = false;
 
   async function exec(handle: CloudHandle, command: string, user?: string): Promise<string> {
@@ -82,12 +112,11 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
     await runner.run(['create', 'namespace', namespace], config);
     namespaceCreated = true;
     await t.test('local configuration command selects the existing cluster', async () => {
-      const configPath = join(temporary, 'provider-config.json');
       await runFile(process.execPath, [join(root, 'dist/cli.js'), 'configure',
         '--context', context, '--namespace', namespace, '--image', image,
         '--kubeconfig', config.kubeconfig,
-      ], { env: { ...process.env, AGENTBOX_K8S_CONFIG: configPath }, timeout: 30_000 });
-      const saved = JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>;
+      ], { env: { ...process.env, AGENTBOX_K8S_CONFIG: providerConfigPath }, timeout: 30_000 });
+      const saved = JSON.parse(await readFile(providerConfigPath, 'utf8')) as Record<string, unknown>;
       assert.equal(saved.context, context);
       assert.equal(saved.namespace, namespace);
       assert.equal(saved.image, image);
@@ -164,6 +193,15 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
       assert.equal((await fetch(`${url}/bridge/healthz`, { signal: AbortSignal.timeout(3000) })).status, 401);
     });
 
+    let generatedEnvIdentity = '';
+    await t.test('an SDK-style generated agent environment is installed atomically with private permissions', async () => {
+      await uploadText(first, "export AGENTBOX_TEST_PERSISTED='harmless-integration-fixture'\n", '/tmp/integration-agent.env');
+      await exec(first, 'install -m 600 /tmp/integration-agent.env /run/agentbox/agent.env.new && ' +
+        'mv -f /run/agentbox/agent.env.new /run/agentbox/agent.env && rm /tmp/integration-agent.env');
+      assert.equal(await exec(first, 'stat -c "%U:%G:%a" /run/agentbox/agent.env'), 'vscode:vscode:600');
+      generatedEnvIdentity = await exec(first, 'stat -c "%u:%g:%a:%i" /run/agentbox/agent.env');
+    });
+
     await t.test('stop/start retains the claim, files, settings, binary and bridge identity', async () => {
       await backend.stop(first);
       assert.equal(await backend.state(first), 'stopped');
@@ -173,6 +211,8 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
       assert.equal(await exec(first, 'cat "$HOME/home-marker"'), 'durable');
       assert.match(await exec(first, 'cat "$HOME/.profile"'), /keep-my-profile/);
       assert.equal(await exec(first, 'agentbox-ci-native'), 'fixture-native-1.0.0');
+      assert.equal(await exec(first, '. /run/agentbox/agent.env; printf "%s" "$AGENTBOX_TEST_PERSISTED"'), 'harmless-integration-fixture');
+      assert.equal(await exec(first, 'stat -c "%u:%g:%a:%i" /run/agentbox/agent.env'), generatedEnvIdentity);
       await bridge(first, bridgeToken);
       await rm(download);
       await backend.downloadFile(first, remote, download);
@@ -180,6 +220,12 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
     });
 
     await t.test('controller-driven Pod replacement recovers without provider.start', async () => {
+      await exec(first, 'mkdir -p /run/agentbox/stale-ci-directory && ' +
+        'printf stale > /run/agentbox/stale-ci-directory/cache && ' +
+        'printf stale > /run/agentbox/stale-ci-sentinel && ' +
+        'printf 999999 > /run/agentbox/stale-ci.pid && ' +
+        'printf incomplete > /run/agentbox/agent.env.new && ' +
+        'printf incomplete > /run/agentbox/.agent-env-abandoned');
       const old = await runner.json<{ metadata: { uid: string } }>(['get', 'pod', names.pod, '-o', 'json'], identity);
       await runner.run(['delete', 'pod', names.pod, '--wait=true', '--timeout=90s'], identity);
       await eventually(async () => runner.json<{
@@ -188,6 +234,11 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
         pod.metadata.uid !== old.metadata.uid && Boolean(pod.status?.conditions?.some(c => c.type === 'Ready' && c.status === 'True')));
       assert.equal(await exec(first, 'cat "$HOME/home-marker"'), 'durable');
       assert.equal(await exec(first, 'agentbox-ci-native'), 'fixture-native-1.0.0');
+      assert.equal(await exec(first, '. /run/agentbox/agent.env; printf "%s" "$AGENTBOX_TEST_PERSISTED"'), 'harmless-integration-fixture');
+      assert.equal(await exec(first, 'stat -c "%u:%g:%a:%i" /run/agentbox/agent.env'), generatedEnvIdentity);
+      await exec(first, 'test ! -e /run/agentbox/stale-ci-directory && ' +
+        'test ! -e /run/agentbox/stale-ci-sentinel && test ! -e /run/agentbox/stale-ci.pid && ' +
+        'test ! -e /run/agentbox/agent.env.new && test ! -e /run/agentbox/.agent-env-abandoned');
       await bridge(first, bridgeToken);
     });
 
@@ -199,6 +250,128 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
         assert.equal(result.stdout.trim(), '');
       }
       assert.equal((await backend.list!()).length, 1);
+    });
+
+    await t.test('actual SDK create seeds a Git workspace and starts a capable cold host relay', {
+      timeout: 6 * 60_000,
+    }, async (sdkTest) => {
+      const runtimeDirectory = process.env.AGENTBOX_CLI_RUNTIME_DIR;
+      assert.ok(runtimeDirectory, 'Install @madarco/agentbox@0.34.0 and supply its normal AGENTBOX_CLI_RUNTIME_DIR stamp');
+      assert.equal(process.env.AGENTBOX_CLI_VERSION, '0.34.0');
+      const cliEntry = resolve(runtimeDirectory, '..', 'bin', 'agentbox.js');
+      await stat(cliEntry);
+      await stat(join(runtimeDirectory, '_shared', 'ctl.cjs'));
+      assert.equal(process.env.AGENTBOX_RELAY_BIN, undefined, 'The test must not hide cold SDK relay resolution behind an explicit relay binary');
+      assert.equal(process.env.AGENTBOX_CLI_ENTRY, undefined, 'The provider must derive the real CLI entry from its normal runtime stamp');
+      await assertNoExistingRelay();
+
+      const relayPort = await unusedPort();
+      const relayUrl = `http://127.0.0.1:${relayPort}`;
+      const previous = new Map(['AGENTBOX_RELAY_PORT', 'AGENTBOX_K8S_CONFIG', 'AGENTBOX_RELAY_BIN', 'AGENTBOX_CLI_ENTRY']
+        .map(key => [key, process.env[key]]));
+      process.env.AGENTBOX_RELAY_PORT = String(relayPort);
+      process.env.AGENTBOX_K8S_CONFIG = providerConfigPath;
+      let provider: Provider | undefined;
+      let created: BoxRecord | undefined;
+      let attemptedCreate = false;
+      const logs: string[] = [];
+      async function relayJson<T>(path: string): Promise<T> {
+        const response = await fetch(`${relayUrl}${path}`, { signal: AbortSignal.timeout(3000) });
+        assert.equal(response.status, 200, `Host relay ${path} must succeed`);
+        return await response.json() as T;
+      }
+      try {
+        const { createKubernetesProviderModule } = await import('../../src/index.js');
+        const { readState } = await import('@madarco/agentbox-provider-sdk');
+        assert.equal((await readState()).boxes.length, 0, 'SDK integration requires a disposable home with no existing AgentBox boxes');
+        provider = createKubernetesProviderModule({ runner, resolveConfig: async () => config, forwards }).provider;
+        const plugins = await runFile(process.execPath, [cliEntry, 'plugin', 'list'], { timeout: 30_000 });
+        assert.match(plugins.stdout, /kubernetes/, 'Register the built provider with the actual CLI before the SDK test');
+        await assert.rejects(fetch(`${relayUrl}/healthz`, { signal: AbortSignal.timeout(500) }), 'The host relay must be cold before create');
+        const fixture = join(temporary, 'sdk-workspace');
+        await mkdir(fixture);
+        const git = (args: string[]) => runFile('git', ['-C', fixture, ...args], { timeout: 15_000 });
+        await git(['init', '--initial-branch=main']);
+        await git(['config', 'user.name', 'AgentBox Integration']);
+        await git(['config', 'user.email', 'agentbox-integration@example.invalid']);
+        await git(['config', 'core.hooksPath', '/dev/null']);
+        await writeFile(join(fixture, 'agentbox.yaml'), '{}\n');
+        await writeFile(join(fixture, 'tracked.txt'), 'committed fixture\n');
+        await git(['add', '--', 'agentbox.yaml', 'tracked.txt']);
+        await git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'Integration fixture']);
+        await writeFile(join(fixture, 'tracked.txt'), 'uncommitted tracked edit\n');
+        await writeFile(join(fixture, 'untracked.txt'), 'untracked fixture\n');
+
+        attemptedCreate = true;
+        const built = await provider.create({
+          workspacePath: fixture, projectRoot: fixture, name: 'sdk-smoke', image,
+          agents: [], credentialSync: false, persistent: false, withPlaywright: false, withEnv: false,
+          providerOptions: { portless: false }, onLog: line => logs.push(line),
+        });
+        created = built.record;
+        assert.equal(created.provider, 'kubernetes');
+        assert.deepEqual(created.agents, []);
+        assert.ok(created.cloud?.sandboxId);
+        assert.ok(created.cloud.bridgeToken);
+        const sdkHandle = { sandboxId: created.cloud.sandboxId };
+        handles.push(sdkHandle);
+        identities.push(decodeIdentity(sdkHandle.sandboxId));
+        assert.equal(await exec(sdkHandle, 'git -C /workspace branch --show-current'), 'agentbox/sdk-smoke');
+        assert.equal(await exec(sdkHandle, 'cat /workspace/tracked.txt'), 'uncommitted tracked edit');
+        assert.equal(await exec(sdkHandle, 'cat /workspace/untracked.txt'), 'untracked fixture');
+        assert.equal(await exec(sdkHandle, 'stat -c "%U:%G:%a" /run/agentbox/agent.env'), 'vscode:vscode:600');
+        assert.equal(await exec(sdkHandle, '. /etc/agentbox/box.env; printf "%s:%s:%s:%s:%s" ' +
+          '"$AGENTBOX_BOX_ID" "$AGENTBOX_BOX_KIND" "$AGENTBOX_CREDENTIAL_SYNC" "$AGENTBOX_LAUNCH_DOCKERD" "$AGENTBOX_VNC_ENABLED"'),
+        `${created.id}:cloud:0:0:0`);
+        const health = await eventually(() => relayJson<{
+          ok: boolean; boxes: number; cliEntry: boolean; version: string; pid: number;
+        }>('/healthz'), value => value.ok && value.boxes >= 1 && value.cliEntry, 30_000);
+        assert.equal(health.version, '0.34.0');
+        assert.ok(Number.isSafeInteger(health.pid) && health.pid > 0);
+        const registered = await eventually(async () => {
+          const registration = await relayJson<{
+            boxes: Array<{ boxId: string; name: string; worktrees: Array<{ branch: string; hostMainRepo: string }> }>;
+          }>('/admin/registry');
+          return registration.boxes.find(box => box.boxId === created!.id);
+        }, box => Boolean(box?.worktrees.some(worktree =>
+          worktree.branch === 'agentbox/sdk-smoke' && worktree.hostMainRepo === fixture)), 45_000);
+        assert.ok(registered, 'SDK create must actually register the box; a caught registration error is a test failure');
+        assert.equal(registered.name, 'sdk-smoke');
+        assert.ok(registered.worktrees.some(worktree => worktree.branch === 'agentbox/sdk-smoke' && worktree.hostMainRepo === fixture));
+        assert.ok(!logs.some(line => /relay ensure failed/i.test(line)), 'Cold relay startup must succeed rather than be swallowed by the SDK');
+        const sdkBridge = await bridge(sdkHandle, created.cloud.bridgeToken);
+        assert.equal((await fetch(`${sdkBridge}/bridge/healthz`, { signal: AbortSignal.timeout(3000) })).status, 401);
+
+        await provider.stop(created);
+        assert.equal(await backend.state(sdkHandle), 'stopped');
+        created = await provider.start(created);
+        assert.equal(await exec(sdkHandle, 'cat /workspace/tracked.txt'), 'uncommitted tracked edit');
+        assert.equal(await exec(sdkHandle, 'stat -c "%U:%G:%a" /run/agentbox/agent.env'), 'vscode:vscode:600');
+        await bridge(sdkHandle, created.cloud!.bridgeToken!);
+        await provider.destroy(created);
+        const destroyedId = created.id;
+        created = undefined;
+        assert.equal(await backend.get(sdkHandle.sandboxId), null);
+        assert.ok(!(await readState()).boxes.some(box => box.id === destroyedId));
+        const afterDestroy = await relayJson<{ boxes: Array<{ boxId: string }> }>('/admin/registry');
+        assert.ok(!afterDestroy.boxes.some(box => box.boxId === destroyedId));
+      } catch (error) {
+        if (logs.length) sdkTest.diagnostic(`SDK lifecycle progress (last 30 lines):\n${logs.slice(-30).join('\n')}`);
+        throw error;
+      } finally {
+        if (created && provider) {
+          try { await provider.destroy(created); } catch (error) { sdkTest.diagnostic(`SDK box cleanup: ${String(error)}`); }
+        }
+        // Only a cold, test-owned relay may have been started above. Use the
+        // ordinary CLI lifecycle so its pollers and pidfile are cleaned too.
+        if (attemptedCreate) {
+          try { await runFile(process.execPath, [cliEntry, 'relay', 'stop'], { timeout: 30_000 }); }
+          catch (error) { sdkTest.diagnostic(`SDK relay cleanup: ${String(error)}`); }
+        }
+        for (const [key, value] of previous) {
+          if (value === undefined) delete process.env[key]; else process.env[key] = value;
+        }
+      }
     });
   } finally {
     // No shared namespace/resources are touched. The suite owns this random namespace.

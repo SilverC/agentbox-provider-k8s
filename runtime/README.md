@@ -27,11 +27,21 @@ downloaded npm package.
 
 ## Persistent layout
 
-The provider's initContainer creates `home` and `workspace` in the box's PVC.
+The provider's initContainer creates `home`, `workspace`, and `run` in the box's PVC.
 The main container mounts the whole PVC at `/var/lib/agentbox-data`, its `home`
-subdirectory at `/home/vscode`, and its `workspace` subdirectory at `/workspace`.
+subdirectory at `/home/vscode`, its `workspace` subdirectory at `/workspace`, and
+its `run` subdirectory at `/run/agentbox`.
 `/var/lib/agentbox` and `/etc/agentbox` point at additional `state` and `config`
-directories on that same volume. `/run` and its PID/socket files remain ephemeral.
+directories on that same volume. The rest of `/run`, including the readiness
+marker, remains ephemeral.
+
+At every boot, the entrypoint clears everything in `/run/agentbox` except a
+regular `agent.env` file. It retains that file without changing its contents,
+owner, or mode. AgentBox's existing SDK writes it with mode `0600` to carry
+forwarded environment variables and named-account settings. Mounting the
+directory lets the SDK continue replacing the file atomically. Sockets,
+`relay.env`, staging files, and other transient contents are regenerated;
+a directory or symlink named `agent.env` is removed rather than retained.
 
 On an empty home, the entrypoint copies only missing skeleton files and records
 completion. It does not overwrite existing dotfiles or recursively change

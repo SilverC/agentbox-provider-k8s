@@ -37,6 +37,13 @@ manual token-copy procedure. Account renewal, named-account selection and
 sync policies remain AgentBox behavior. Refer to the version's CLI help and
 [upstream agent guide](https://agent-box.sh/docs/run-an-agent).
 
+The SDK's generated `/run/agentbox/agent.env` also lives on the PVC. It retains
+forwarded environment variables and named-account settings when Kubernetes
+replaces a Pod without a local CLI wake operation. The entrypoint preserves
+this regular file and its ownership/mode while clearing other transient runtime
+files before starting the control runtime. Account state may therefore be
+stored both in the persistent home and in this SDK-managed environment file.
+
 Signing in directly inside an attached native agent is also an upstream agent
 operation. Its localhost/browser or code handoff depends on that agent's
 current login mode. The provider does not invent an OAuth exchange or promise

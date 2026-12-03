@@ -14,7 +14,7 @@ LABEL org.opencontainers.image.title="AgentBox Kubernetes runtime" \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       bash bash-completion bubblewrap ca-certificates curl git git-lfs \
+       bash bash-completion bubblewrap ca-certificates curl findutils git git-lfs \
        openssh-client procps python3 python3-venv ripgrep rsync sudo tar tini tmux \
     && rm -rf /var/lib/apt/lists/* \
     && groupmod --new-name vscode node \

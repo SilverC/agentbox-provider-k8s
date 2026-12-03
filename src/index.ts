@@ -10,6 +10,7 @@ import { configPath, readProviderConfig, resolveConfig, configureProvider } from
 import { createKubectlRunner } from './kubectl.js';
 import { decodeIdentity } from './identity.js';
 import { createDoctorChecks } from './doctor.js';
+import { configureSdkRuntime } from './sdk-runtime.js';
 import { PROVIDER_NAME, type ConfigResolver, type ForwardManager, type KubectlRunner } from './types.js';
 
 export { SDK_API_VERSION };
@@ -31,7 +32,10 @@ export const kubernetesDescriptor: ProviderDescriptor = {
   bake: { required: false, approxMinutes: '0', createProgressSteps: 20 },
   capabilities: {
     checkpoints: false, checkpointReboots: false, ssh: false, persistentSsh: false,
-    directBoxSsh: false, inbound: false, directGit: true, resync: true, prune: true,
+    directBoxSsh: false, inbound: false, directGit: true, resync: true,
+    // Namespace listings include other developers' boxes. Keep orphan pruning
+    // off until listing can filter by user or AgentBox installation ownership.
+    prune: false,
     vnc: false, dind: false, pauseSemantics: 'stop', hubRoutable: false,
   },
   sizeHint: 'cpu-memoryGiB-diskGiB, for example 2-4-20', sizeAppliesAt: 'create',
@@ -83,8 +87,21 @@ export function createKubernetesProviderModule(options: {
       async create(req) {
         if (req.checkpointRef) throw new Error('Kubernetes checkpoints are not supported by this provider');
         if (req.controlPlaneUrl) throw new Error('This provider currently runs from the local AgentBox CLI and hub');
+        configureSdkRuntime();
         // SDK defaults VNC on independently of descriptor capabilities. This runtime has no VNC.
         return base.create({ ...req, vnc: { enabled: false } });
+      },
+      async start(box) {
+        configureSdkRuntime();
+        return base.start(box);
+      },
+      async reconnect(box) {
+        configureSdkRuntime();
+        return base.reconnect(box);
+      },
+      async resume(box) {
+        configureSdkRuntime();
+        return base.resume(box);
       },
       async buildAttach(box,kind,opts) {
         if (!box.cloud?.sandboxId) throw new Error(`Box ${box.name} has no Kubernetes sandbox identity`);

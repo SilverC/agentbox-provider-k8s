@@ -13,7 +13,7 @@ const identity: BoxIdentity = {
 };
 const request = { name: 'My Project', image: config.image };
 
-test('persistent home and workspace share an independent retained PVC, not a controller-owned claim', () => {
+test('home, workspace and the agent environment share an independent retained PVC', () => {
   const { pvc, service, statefulSet } = buildManifests(identity, config, request);
   assert.equal(pvc.metadata.ownerReferences, undefined);
   assert.equal(statefulSet.spec?.volumeClaimTemplates, undefined);
@@ -27,8 +27,10 @@ test('persistent home and workspace share an independent retained PVC, not a con
     { name: 'box-data', mountPath: '/var/lib/agentbox-data' },
     { name: 'box-data', mountPath: '/home/vscode', subPath: 'home' },
     { name: 'box-data', mountPath: '/workspace', subPath: 'workspace' },
+    { name: 'box-data', mountPath: '/run/agentbox', subPath: 'run' },
   ]);
   assert.equal(pod.initContainers[0].volumeMounts[0].mountPath, '/var/lib/agentbox-data');
+  assert.match(pod.initContainers[0].command.join(' '), /mkdir -p[^;]*\/var\/lib\/agentbox-data\/run/);
   assert.doesNotMatch(pod.initContainers[0].command.join(' '), /chown\s+-R|rm\s+-rf/);
   assert.deepEqual(template.metadata.labels, managedLabels(identity));
   assert.deepEqual(statefulSet.spec?.selector, { matchLabels: managedLabels(identity) });
