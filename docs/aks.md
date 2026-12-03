@@ -60,7 +60,7 @@ rollout, verify the runtime image, Azure Disk PVC and subPath mounts, interactiv
 exec, bridge/preview forwarding, stop/start and Pod replacement on the actual
 Kata node pool. Changing local configuration affects newly created boxes; it
 does not migrate an existing StatefulSet to Kata. The account acceptance test
-also remains blocked by the [SDK handoff gap](auth.md#current-integration-gap).
+remains a separate [live-account check](auth.md#account-and-connector-acceptance-test).
 
 References: [AKS Pod sandboxing](https://learn.microsoft.com/en-us/azure/aks/use-pod-sandboxing),
 [resource and runtime considerations](https://learn.microsoft.com/en-us/azure/aks/considerations-pod-sandboxing),

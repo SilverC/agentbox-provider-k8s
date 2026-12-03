@@ -3,3 +3,4 @@ dist/
 coverage/
 package-lock.json
 *.tgz
+vendor/agentbox-provider-sdk/index.mjs

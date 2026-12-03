@@ -1,6 +1,6 @@
 # agentbox-provider-k8s
 
-Run native Claude Code, Codex, and other AgentBox agents in persistent workspaces
+Run native Claude Code and Codex in persistent workspaces
 on an existing Kubernetes cluster, including AKS, from the local AgentBox CLI.
 
 This is an external provider for [madarco/agentbox](https://github.com/madarco/agentbox).
@@ -8,13 +8,13 @@ Its provider name is **`kubernetes`**. Each box has one StatefulSet, one persist
 volume claim, and one headless Service. The local CLI uses your kubeconfig and
 `kubectl` for execution, terminal attachment, file transfer, and local port forwarding.
 
-**Initial implementation:** uses provider SDK **4.6.0** and runtime assets from
-AgentBox CLI **0.34.0**. No npm package or prebuilt image is published by this
-repository yet. Build the plugin and runtime below. Infrastructure tests run on
-an ephemeral kind cluster. The pinned SDK has a known
-[default-account credential handoff gap](docs/auth.md#current-integration-gap).
-Kata/AKS execution, live account login and hosted connectors still require
-acceptance testing.
+**Initial implementation:** uses provider SDK **4.6.0** with a pinned
+[native-account wiring repair](docs/auth.md#sdk-account-module-wiring), and runtime
+assets from AgentBox CLI **0.34.0**. No npm package or prebuilt image is published
+by this repository yet. Build the plugin and runtime below. Infrastructure and
+synthetic credential-transfer tests run on an ephemeral kind cluster. Kata/AKS
+execution, live account login and hosted connectors still require acceptance
+testing.
 
 ## Quick start
 
@@ -61,9 +61,9 @@ laptops with different local box records.
 
 ## Create and manage boxes
 
-These commands are verified against AgentBox **0.34.0** source. The native-account
-path remains subject to the [credential handoff gap](docs/auth.md#current-integration-gap);
-the examples do not establish successful login or connector access.
+These commands are verified against AgentBox **0.34.0** source. The integration
+suite checks native credential transfer with synthetic accounts; live login and
+connector access require the [account acceptance test](docs/auth.md#account-and-connector-acceptance-test).
 
 From the project directory, sign in locally and create two independent boxes:
 
@@ -229,8 +229,12 @@ byte-exact transfer, independent boxes, stopped-box discovery, retained files
 and npm-installed binaries, retained `agent.env` with transient runtime cleanup,
 authenticated bridge recovery after Pod deletion, and complete PVC cleanup.
 It also creates a box through the full provider SDK with the packaged AgentBox
-relay. It uses synthetic bridge tokens and no model account; live login and
-hosted connector access remain manual acceptance checks.
+relay and preinstalled offline Claude/Codex fixtures. Synthetic account files
+must reach the native credential paths with private ownership/permissions before
+first launch and remain present after stop/start. The fixture binaries prevent
+the SDK's first-install credential fallback from masking a missing cloud stager.
+No model account is used; live login, hosted connectors and credential renewal
+remain manual acceptance checks.
 The package check installs the packed artifact into an isolated directory and
 checks its import and CLI entrypoint. CI additionally registers and lists the
 packed plugin with the actual AgentBox 0.34.0 CLI in an ephemeral Docker container.

@@ -1,0 +1,50 @@
+{
+  "upstream": {
+    "repository": "https://github.com/madarco/agentbox",
+    "commit": "8cd408dc0a2a949d9578718da0ca40e80f1336a5",
+    "package": "@madarco/agentbox-provider-sdk",
+    "version": "4.6.0",
+    "publishedIntegrity": "sha512-PseG6PX0wL32zEMgTZ5XxHDIFi1me62YDMYf4C+qb+aX8YltT4RSX+a4kgv54qSDeo/S3DpaO0QtLqLbxsrDcg=="
+  },
+  "build": {
+    "script": "scripts/build-provider-sdk.mjs",
+    "scriptSha256": "f744adb9afa9161739e130119f618e3dade16d8143701e89816a4baf503d34cd",
+    "dependencies": {
+      "esbuild": {
+        "version": "0.25.12",
+        "integrity": "sha512-bbPBYYrtZbkt6Os6FiTLCTFxvq4tt3JKall1vRwshA3fdVztsLAatFaZobhkBC8/BrPetoa0oksYoKXoG4ryJg=="
+      },
+      "drizzle-orm": {
+        "version": "0.45.2",
+        "integrity": "sha512-kY0BSaTNYWnoDMVoyY8uxmyHjpJW1geOmBMdSSicKo9CIIWkSxMIj2rkeSR51b8KAPB7m+qysjuHme5nKP+E5Q=="
+      },
+      "smol-toml": {
+        "version": "1.7.0",
+        "integrity": "sha512-aqVvWoyO21L23mb+drl4RmMXbf6N7FdHjAhTRA9ZBL7apWBgfWC16KjrASI+1p9GAroljyMHj6fK67i0UiTNvQ=="
+      },
+      "prettier": {
+        "version": "3.9.10",
+        "integrity": "sha512-skGHTH1Yb9QvaTC4hWnRTzEYtCpApF0UMBPz+t/0ZPzP8ihefo/btKd+QA7pUE0fEwA1SbS/NmhyEcstdXOIdA=="
+      }
+    },
+    "retainedLicense": {
+      "source": "https://github.com/drizzle-team/drizzle-orm/blob/273c78071d4841b497f5144734b38294df7ec64b/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "normalization": "One trailing blank line removed; final newline retained."
+    },
+    "target": "node22",
+    "format": "esm",
+    "registeredCloudModules": ["claude", "codex"],
+    "externalPackages": ["execa", "yaml", "pg"]
+  },
+  "inputs": 543,
+  "artifacts": {
+    "index.mjs": "7d56a083648fcd6e52ed371d3ea19b586ded7622fc88d80f2a6f1b0d530bb82d",
+    "index.d.mts": "06c72769cd8fbcb9b372c54068304d2cae9829988f15f296bbe75b0800464258",
+    "LICENSE.agentbox": "c292523e13d0c15f0897923bec0a3589c573b7470230b4d5bb6b5cd013c74ad5",
+    "LICENSE.drizzle-orm": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "LICENSE.smol-toml": "fa5659948374d4f555594f47f6da073b40dc503e921aeeece30df4362b3051a5",
+    "SOURCE.sha256": "f683ba0360a769da1088fd9e0d2e81f72918a4e64dcf19ad3c66d82c9dadc275",
+    "PROVENANCE.md": "2cfba014f0160964898c6bf3d70964ee5ea3bd0b464921bdede139e3343f4f07"
+  }
+}
