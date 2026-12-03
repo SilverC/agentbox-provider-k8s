@@ -79,7 +79,7 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
   }
 
   try {
-    await runner.run(['create', 'namespace', namespace]);
+    await runner.run(['create', 'namespace', namespace], config);
     namespaceCreated = true;
     await t.test('local configuration command selects the existing cluster', async () => {
       const configPath = join(temporary, 'provider-config.json');
@@ -117,7 +117,7 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
       assert.equal(await exec(first, 'npm prefix -g', 'root'), '/home/vscode/.local/share/npm');
       assert.match(await exec(first, 'agentbox-ctl --help'), /bootstrap/);
       await exec(first, 'test -w /home/vscode && test -w /workspace && test -f /run/agentbox-k8s-ready');
-      await exec(first, 'printf "keep-my-profile\\n" >> "$HOME/.profile"; printf "durable\\n" > "$HOME/home-marker"');
+      await exec(first, 'printf "# keep-my-profile\\n" >> "$HOME/.profile"; printf "durable\\n" > "$HOME/home-marker"');
     });
 
     const binary = randomBytes(256 * 1024 + 17);
@@ -208,7 +208,7 @@ test('kind: persistent boxes, byte-exact transfer, lifecycle and automatic bridg
     for (const identity of identities) {
       try { await forwards.stop(identity); } catch (error) { t.diagnostic(`Forward cleanup: ${String(error)}`); }
     }
-    if (namespaceCreated) await runner.run(['delete', 'namespace', namespace, '--wait=false'], undefined, { allowFailure: true });
+    if (namespaceCreated) await runner.run(['delete', 'namespace', namespace, '--wait=false'], config, { allowFailure: true });
     await rm(temporary, { recursive: true, force: true });
   }
 });
