@@ -11,14 +11,18 @@ volume claim, and one headless Service. The local CLI uses your kubeconfig and
 **Initial implementation:** uses provider SDK **4.6.0** and runtime assets from
 AgentBox CLI **0.34.0**. No npm package or prebuilt image is published by this
 repository yet. Build the plugin and runtime below. Infrastructure tests run on
-an ephemeral kind cluster; live account login and hosted connectors require the
-[manual acceptance test](docs/auth.md#account-and-connector-acceptance-test).
+an ephemeral kind cluster. The pinned SDK has a known
+[default-account credential handoff gap](docs/auth.md#current-integration-gap).
+Kata/AKS execution, live account login and hosted connectors still require
+acceptance testing.
 
 ## Quick start
 
 Requirements: Node.js 22.12+, AgentBox 0.34.0, `kubectl`, an existing reachable
-cluster and namespace, and a StorageClass able to provision a `ReadWriteOnce`
-PVC. Install your cluster's kubeconfig authentication plugin as usual. Docker
+cluster and developer namespace, and a StorageClass able to provision a
+`ReadWriteOnce` PVC. The example below selects AKS's existing Kata RuntimeClass;
+follow the [AKS setup](docs/aks.md#kata-isolation) first, or use the class installed
+on your cluster. Install your cluster's kubeconfig authentication plugin as usual. Docker
 is needed to build the image; AgentBox's current guided account login also uses
 local Docker.
 
@@ -38,8 +42,9 @@ docker push REGISTRY/agentbox-k8s-runtime:0.1.0
 
 node dist/cli.js configure \
   --context YOUR_CONTEXT \
-  --namespace agentbox \
-  --image REGISTRY/agentbox-k8s-runtime:0.1.0
+  --namespace agentbox-alice \
+  --image REGISTRY/agentbox-k8s-runtime:0.1.0 \
+  --runtime-class kata-vm-isolation
 
 agentbox doctor
 ```
@@ -49,27 +54,81 @@ The namespace must already exist. A cluster administrator can adapt
 For a private image, configure an existing namespace image-pull secret with
 `--image-pull-secret NAME`.
 
-A separate namespace for each developer is recommended. Automatic orphan pruning
-is intentionally unsupported because shared namespace listings can include other
-developers' boxes.
+A separate namespace with scoped RBAC for each developer supplies the management
+boundary; see [developer separation](docs/aks.md#developer-separation). Automatic
+orphan pruning remains unsupported, including when one developer uses multiple
+laptops with different local box records.
 
-Sign in with the ordinary account flow, then launch the native terminal agent:
+## Create and manage boxes
+
+These commands are verified against AgentBox **0.34.0** source. The native-account
+path remains subject to the [credential handoff gap](docs/auth.md#current-integration-gap);
+the examples do not establish successful login or connector access.
+
+From the project directory, sign in locally and create two independent boxes:
 
 ```sh
 cd /path/to/your/project
 agentbox claude login
-agentbox claude --provider kubernetes
-
-# Or use the normal ChatGPT account login for Codex:
 agentbox codex login
-agentbox codex --provider kubernetes
+
+agentbox claude --provider kubernetes --name work-claude \
+  --size 2-4-20 --no-portless --no-attach
+agentbox codex --provider kubernetes --name work-codex \
+  --size 2-4-20 --no-portless --no-attach
+
+agentbox list
+agentbox list --global
+
+agentbox claude attach work-claude --inline
+# After returning to your local terminal:
+agentbox codex attach work-codex --inline
 ```
 
-The plugin reuses AgentBox's account/configuration synchronization. Native
-account state lives in the box's persistent home. The runtime is initially
-agentless; AgentBox installs the selected agent on first use. Native installs
-and npm-based installs use persistent paths so the binary survives Pod replacement.
-See [account setup](docs/auth.md) for the login handoff and connector checks.
+The `claude` and `codex` creation commands each create a box and install/start the
+selected agent. `--no-attach` leaves its session in the background; `--inline`
+attaches in the current terminal. `--no-portless` disables the optional local
+Portless proxy. `--size 2-4-20` requests 2 CPU, 4 GiB memory and a 20 GiB PVC.
+Use another `--name` to create another independent box, including a second box
+for the same agent. There is no `--new` creation flag in this version.
+
+The normal lifecycle uses the same box name:
+
+```sh
+agentbox shell work-claude
+agentbox shell work-codex -- pwd
+agentbox stop work-claude
+agentbox start work-claude
+agentbox claude attach work-claude --inline
+```
+
+Stop/start retains the PVC and account files already present, but restarts
+processes. To remove a box **and its PVC**, run `agentbox destroy work-claude`
+and confirm. Terminal detachment alone does not delete or stop the box.
+
+For a deliberately agentless box, use:
+
+```sh
+agentbox create --provider kubernetes --name work-shell \
+  --size 2-4-20 --no-portless
+agentbox shell work-shell
+```
+
+`create` has no `--agents` option in 0.34.0. It does not install or seed a selected
+agent; following it with `claude attach` is not a substitute for the agent-specific
+creation flow. Use `agentbox claude attach NAME` to return to an existing Claude
+box: the positional arguments of bare `agentbox claude` are agent arguments.
+
+`agentbox list` shows records tracked by the local AgentBox service, scoped to the
+current project; `--global` includes its other projects. It does not adopt every
+box in a namespace or synchronize inventories between laptops.
+
+Native installs and account files already present use persistent paths so they
+survive Pod replacement. See [account setup](docs/auth.md) for the handoff and
+connector checks. Upstream command definitions:
+[agent commands](https://github.com/madarco/agentbox/blob/fbaa124a1534f1f2e00697a3e575ac5f3329c27d/apps/cli/src/agents/command/options.ts),
+[create](https://github.com/madarco/agentbox/blob/fbaa124a1534f1f2e00697a3e575ac5f3329c27d/apps/cli/src/commands/create.ts),
+[list](https://github.com/madarco/agentbox/blob/fbaa124a1534f1f2e00697a3e575ac5f3329c27d/apps/cli/src/commands/list.ts).
 
 For a project default, use [examples/agentbox.yaml](examples/agentbox.yaml):
 
@@ -100,9 +159,10 @@ replacement; bake them into the runtime image.
 
 This provider does not implement checkpoints, live-memory snapshots, SSH,
 VNC/browser desktops, Docker-in-Docker, public ingress, or a remotely hosted
-dashboard. Preview URLs work on the computer running this provider. A normal
-container Pod is not a VM; a compatible administrator-provided RuntimeClass
-can be selected if the cluster has one.
+dashboard. Preview URLs work on the computer running this provider. A Kata
+RuntimeClass supplies a separate Pod VM when installed on the cluster. Omitting
+`runtimeClass` uses the cluster's default runtime. The provider neither installs
+Kata nor upgrades existing boxes when its configuration changes.
 
 ## Configuration
 

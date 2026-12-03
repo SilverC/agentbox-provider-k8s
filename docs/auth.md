@@ -10,6 +10,31 @@ Successful model inference alone does not verify connector access. This
 repository's infrastructure tests do not authenticate a model account; complete
 the manual acceptance test below before relying on that end-to-end workflow.
 
+## Current integration gap
+
+Source inspection of the pinned external provider SDK **4.6.0** found that its
+bundled cloud-agent module registry has no registrations. For default accounts,
+`agentSpecs()` therefore supplies no `stageCredentials` hook and
+`seedCredentialsOne()` skips initial credential staging. The CLI's registrations
+are in a separate bundle and are not injected when it loads this external plugin.
+The same registry also supplies agent-specific configuration handling.
+
+Consequently, a successful fresh Kubernetes box creation does not currently prove
+that the locally authenticated Claude or ChatGPT account reached the box. The
+login commands below describe the upstream interface, not a verified workaround.
+The existing full-SDK integration test selects no agents and disables credential
+sync, so it does not cover this defect. Named accounts, start-time reconciliation
+and direct in-box login have not been accepted as workarounds here.
+
+The handoff needs a fix at the SDK/plugin boundary, a regression test with an
+agent selected, and the real-account acceptance test below. Kata changes the
+isolation runtime; it does not change this credential-staging path.
+
+Source owners in the pinned upstream revision:
+[agent module registry](https://github.com/madarco/agentbox/blob/fbaa124a1534f1f2e00697a3e575ac5f3329c27d/packages/sandbox-cloud/src/sync/agent-cloud-module.ts),
+[credential seeding](https://github.com/madarco/agentbox/blob/fbaa124a1534f1f2e00697a3e575ac5f3329c27d/packages/sandbox-cloud/src/sync/agent-credentials.ts),
+[plugin loading](https://github.com/madarco/agentbox/blob/fbaa124a1534f1f2e00697a3e575ac5f3329c27d/apps/cli/src/provider/loaders.ts).
+
 ## Local login handoff
 
 With AgentBox 0.34.0 installed:
@@ -30,11 +55,11 @@ runs in a temporary **local Docker container**, even when the eventual box is
 Kubernetes. A working local Docker engine is therefore still required for this
 guided path. The plugin does not replace that upstream login helper.
 
-The Kubernetes box receives the account/configuration state through AgentBox's
-normal synchronization and retains it in `/home/vscode` on its PVC. A new box
-can be seeded from the existing AgentBox account; routine creation is not a
-manual token-copy procedure. Account renewal, named-account selection and
-sync policies remain AgentBox behavior. Refer to the version's CLI help and
+The intended integration transfers account/configuration state through AgentBox's
+normal synchronization and retains it in `/home/vscode` on the box's PVC. The
+default-account path is blocked by the gap above. Account renewal, named-account
+selection and sync policies remain AgentBox behavior and require acceptance
+testing through this external provider. Refer to the version's CLI help and
 [upstream agent guide](https://agent-box.sh/docs/run-an-agent).
 
 The SDK's generated `/run/agentbox/agent.env` also lives on the PVC. It retains
@@ -47,8 +72,8 @@ stored both in the persistent home and in this SDK-managed environment file.
 Signing in directly inside an attached native agent is also an upstream agent
 operation. Its localhost/browser or code handoff depends on that agent's
 current login mode. The provider does not invent an OAuth exchange or promise
-that every browser callback port is forwarded automatically. Prefer the
-documented AgentBox login path above for the supported handoff.
+that every browser callback port is forwarded automatically. This has not been
+validated as an alternative handoff in this repository.
 
 ## Account and connector acceptance test
 
