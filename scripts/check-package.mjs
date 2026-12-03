@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -27,6 +28,14 @@ try {
     'dist/index.js',
     'dist/index.d.ts',
     'dist/cli.js',
+    'vendor/agentbox-provider-sdk/index.mjs',
+    'vendor/agentbox-provider-sdk/index.d.mts',
+    'vendor/agentbox-provider-sdk/PROVENANCE.md',
+    'vendor/agentbox-provider-sdk/integrity.json',
+    'vendor/agentbox-provider-sdk/SOURCE.sha256',
+    'vendor/agentbox-provider-sdk/LICENSE.agentbox',
+    'vendor/agentbox-provider-sdk/LICENSE.drizzle-orm',
+    'vendor/agentbox-provider-sdk/LICENSE.smol-toml',
     'runtime/Dockerfile',
     'runtime/entrypoint.sh',
     'runtime/fetch-runtime.mjs',
@@ -83,6 +92,16 @@ try {
   const manifest = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
   assert.equal(manifest.agentbox.providerApiVersion, 4);
   assert.equal(manifest.license, 'GPL-2.0-only');
+  const vendoredSdk = join(installed, 'vendor', 'agentbox-provider-sdk');
+  const integrity = JSON.parse(await readFile(join(vendoredSdk, 'integrity.json'), 'utf8'));
+  for (const [filename, expected] of Object.entries(integrity.artifacts)) {
+    const bytes = await readFile(join(vendoredSdk, filename));
+    assert.equal(
+      createHash('sha256').update(bytes).digest('hex'),
+      expected,
+      `Packaged SDK artifact differs from its recorded build: ${filename}`,
+    );
+  }
   const importCheck = `
     import assert from 'node:assert/strict';
     const { providerModule } = await import(${JSON.stringify(pathToFileURL(join(installed, 'dist/index.js')).href)});

@@ -68,7 +68,12 @@ const unusedBindings = {
 };
 
 export default defineConfig(
-  globalIgnores(['**/node_modules/**', '**/dist/**', '**/coverage/**']),
+  globalIgnores([
+    '**/node_modules/**',
+    '**/dist/**',
+    '**/coverage/**',
+    'vendor/agentbox-provider-sdk/index.mjs',
+  ]),
   {
     files: ['**/*.{js,mjs,cjs,ts}'],
     extends: [js.configs.recommended],

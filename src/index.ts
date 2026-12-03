@@ -5,7 +5,7 @@ import {
   type CloudBackend,
   type ProviderModule,
   type ProviderDescriptor,
-} from '@madarco/agentbox-provider-sdk';
+} from '../vendor/agentbox-provider-sdk/index.mjs';
 import { createKubernetesBackend } from './backend.js';
 import { buildKubernetesAttach } from './attach.js';
 import { createForwardManager } from './port-forward.js';

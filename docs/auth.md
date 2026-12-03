@@ -10,30 +10,40 @@ Successful model inference alone does not verify connector access. This
 repository's infrastructure tests do not authenticate a model account; complete
 the manual acceptance test below before relying on that end-to-end workflow.
 
-## Current integration gap
+## SDK account module wiring
 
-Source inspection of the pinned external provider SDK **4.6.0** found that its
-bundled cloud-agent module registry has no registrations. For default accounts,
-`agentSpecs()` therefore supplies no `stageCredentials` hook and
-`seedCredentialsOne()` skips initial credential staging. The CLI's registrations
-are in a separate bundle and are not injected when it loads this external plugin.
-The same registry also supplies agent-specific configuration handling.
+The published external provider SDK **4.6.0** has a separate cloud-agent module
+registry from the CLI. The CLI registers native handlers in its own bundle;
+the SDK's registry stays empty. Default credential staging and agent-specific
+configuration hooks are therefore skipped. First-time agent installation has a
+separate best-effort credential copy that can mask the defect, but an already
+installed agent does not take that fallback.
 
-Consequently, a successful fresh Kubernetes box creation does not currently prove
-that the locally authenticated Claude or ChatGPT account reached the box. The
-login commands below describe the upstream interface, not a verified workaround.
-The existing full-SDK integration test selects no agents and disables credential
-sync, so it does not cover this defect. Named accounts, start-time reconciliation
-and direct in-box login have not been accepted as workarounds here.
+This provider uses a vendored SDK build from the exact 4.6.0 release commit,
+registering the upstream Claude and Codex cloud modules in the same bundle as
+`createCloudProvider`. This restores their credential stagers, Claude's JSON
+overlay/config filtering, and Codex's configuration sanitization and box
+instructions. It uses upstream account resolution and transfer behavior; it
+does not introduce an OAuth exchange or convert account logins into API keys.
+The repair ships in the package and works with install scripts disabled.
 
-The handoff needs a fix at the SDK/plugin boundary, a regression test with an
-agent selected, and the real-account acceptance test below. Kata changes the
-isolation runtime; it does not change this credential-staging path.
+[SDK provenance](../vendor/agentbox-provider-sdk/PROVENANCE.md) records the source
+revision, build inputs, licenses and reproducible rebuild procedure. The original
+SDK remains the public type contract. Only Claude and Codex native cloud modules
+are registered by this repair; additional agents require their own integration.
 
-Source owners in the pinned upstream revision:
-[agent module registry](https://github.com/madarco/agentbox/blob/fbaa124a1534f1f2e00697a3e575ac5f3329c27d/packages/sandbox-cloud/src/sync/agent-cloud-module.ts),
-[credential seeding](https://github.com/madarco/agentbox/blob/fbaa124a1534f1f2e00697a3e575ac5f3329c27d/packages/sandbox-cloud/src/sync/agent-credentials.ts),
-[plugin loading](https://github.com/madarco/agentbox/blob/fbaa124a1534f1f2e00697a3e575ac5f3329c27d/apps/cli/src/provider/loaders.ts).
+The kind regression selects both agents with preinstalled offline executable
+fixtures, so the install-time fallback cannot hide a missing cloud stager. It
+checks exact synthetic credential contents, private file ownership/permissions,
+Claude configuration transfer, and retention after stop/start through the real
+SDK and Kubernetes transport. The test disables the live credential watcher;
+initial staging is independent of that setting. It proves transfer and
+persistence, not real login, hosted connectors, token refresh, or fan-out.
+
+Source owners at the SDK release revision:
+[agent module registry](https://github.com/madarco/agentbox/blob/8cd408dc0a2a949d9578718da0ca40e80f1336a5/packages/sandbox-cloud/src/sync/agent-cloud-module.ts),
+[credential seeding](https://github.com/madarco/agentbox/blob/8cd408dc0a2a949d9578718da0ca40e80f1336a5/packages/sandbox-cloud/src/sync/agent-credentials.ts),
+[plugin loading](https://github.com/madarco/agentbox/blob/8cd408dc0a2a949d9578718da0ca40e80f1336a5/apps/cli/src/provider/loaders.ts).
 
 ## Local login handoff
 
@@ -55,11 +65,10 @@ runs in a temporary **local Docker container**, even when the eventual box is
 Kubernetes. A working local Docker engine is therefore still required for this
 guided path. The plugin does not replace that upstream login helper.
 
-The intended integration transfers account/configuration state through AgentBox's
-normal synchronization and retains it in `/home/vscode` on the box's PVC. The
-default-account path is blocked by the gap above. Account renewal, named-account
-selection and sync policies remain AgentBox behavior and require acceptance
-testing through this external provider. Refer to the version's CLI help and
+The integration transfers account/configuration state through AgentBox's normal
+synchronization and retains it in `/home/vscode` on the box's PVC. Account renewal,
+named-account selection and sync policies remain AgentBox behavior and require
+acceptance testing through this external provider. Refer to the version's CLI help and
 [upstream agent guide](https://agent-box.sh/docs/run-an-agent).
 
 The SDK's generated `/run/agentbox/agent.env` also lives on the PVC. It retains

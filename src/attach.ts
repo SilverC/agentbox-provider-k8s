@@ -4,7 +4,7 @@ import {
   type AttachKind,
   type AttachSpec,
   type BuildAttachOptions,
-} from '@madarco/agentbox-provider-sdk';
+} from '../vendor/agentbox-provider-sdk/index.mjs';
 import { assertCluster, assertRunningPod } from './identity.js';
 import { buildKubectlArgs } from './kubectl.js';
 import { renderExecCommand } from './shell.js';
