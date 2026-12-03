@@ -38,7 +38,7 @@ notice in `LICENSE.drizzle-orm`, copied from its npm provenance's
 [source commit](https://github.com/drizzle-team/drizzle-orm/blob/273c78071d4841b497f5144734b38294df7ec64b/LICENSE) because the npm package omits it.
 Only its redundant trailing blank line was removed; the legal text is unchanged.
 smol-toml 1.7.0
-retains its MIT notice in `LICENSE.smol-toml`. These notices apply to their
+retains its BSD-3-Clause notice in `LICENSE.smol-toml`. These notices apply to their
 respective code and do not change this provider's license.
 
 `execa` and `yaml` remain external runtime dependencies. `pg` stays external

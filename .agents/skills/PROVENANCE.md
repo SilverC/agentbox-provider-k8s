@@ -39,7 +39,7 @@ that silently requires an uninstalled tool.
 - [LICENSE.agent-skills](LICENSE.agent-skills): shared skill MIT notice,
   copyright 2026 openclaw, retained with the review guidance attribution.
 
-The repository's [GPL-2.0 license](../../LICENSE) remains unchanged. These notices
+The provider uses [GPL-3.0-only](../../LICENSE). These notices
 retain attribution for incorporated guidance; they do not claim the upstream
 projects maintain this provider.
 

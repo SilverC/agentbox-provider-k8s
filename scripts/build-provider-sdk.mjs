@@ -268,7 +268,7 @@ const artifacts = new Map([
       `[source commit](${drizzleLicenseSource}) because the npm package omits it.\n` +
       `Only its redundant trailing blank line was removed; the legal text is unchanged.\n` +
       `smol-toml ${dependencyVersions['smol-toml']}\n` +
-      `retains its MIT notice in \`LICENSE.smol-toml\`. These notices apply to their\n` +
+      `retains its BSD-3-Clause notice in \`LICENSE.smol-toml\`. These notices apply to their\n` +
       `respective code and do not change this provider's license.\n\n` +
       `\`execa\` and \`yaml\` remain external runtime dependencies. \`pg\` stays external\n` +
       `and optional, matching upstream: only the relay's lazy Postgres path needs\n` +

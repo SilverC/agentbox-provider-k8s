@@ -55,7 +55,7 @@ jobs:
           AGENTBOX_K8S_CLI_SMOKE: '1'
       - name: Check runtime shell syntax
         if: needs.impact.outputs.mode == 'full'
-        run: bash -n runtime/entrypoint.sh runtime/profile.sh
+        run: bash -n runtime/entrypoint.sh runtime/profile.sh scripts/check-build-context.sh
 
   kind:
     needs: impact
@@ -95,6 +95,8 @@ jobs:
           curl -fsSLo /tmp/kubectl.sha256 https://dl.k8s.io/release/v1.34.0/bin/linux/amd64/kubectl.sha256
           (cd /tmp && printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum -c -)
           sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+      - name: Verify exact runtime build context
+        run: bash scripts/check-build-context.sh
       - name: Build and load runtime
         run: |
           docker build -f runtime/Dockerfile -t "$AGENTBOX_K8S_IMAGE" .
@@ -102,6 +104,10 @@ jobs:
           kind load docker-image "$AGENTBOX_K8S_IMAGE" --name agentbox-ci
       - name: Exercise SDK create, cold relay and Kubernetes recovery
         run: npm run test:integration
+      - name: Install real Claude and Codex in a fresh box
+        run: node --import tsx --test test/integration/native-install.test.ts
+        env:
+          AGENTBOX_K8S_NATIVE_INSTALL: '1'
       - name: Kubernetes diagnostics
         if: failure()
         run: |

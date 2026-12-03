@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createKubectlRunner, KubectlCommandError } from '../src/kubectl.js';
 import { renderExecCommand } from '../src/shell.js';
 import {
@@ -205,16 +206,38 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const dir = await mkdtemp(join(tmpdir(), 'agentbox-kubectl-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const binary = join(dir, 'kubectl-fixture.mjs');
+  const helper = `
+const { existsSync, writeFileSync } = require('node:fs');
+const [release, ready, exited] = process.argv.slice(1);
+writeFileSync(ready, 'ready');
+process.stdout.on('error', () => {});
+const finish = () => {
+  process.stdout.write('late helper output');
+  writeFileSync(exited, 'exited');
+  process.exit(0);
+};
+setInterval(() => { if (existsSync(release)) finish(); }, 10);
+setTimeout(finish, 15000);
+`;
   await writeFile(
     binary,
     `#!/usr/bin/env node
 import {writeFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
 const args=process.argv.slice(2);
 const mode=args.find(x=>x.startsWith('mode:'))?.slice(5);
 if(mode==='echo') process.stdin.pipe(process.stdout);
 else if(mode==='fail') {process.stderr.write('remote command failed');process.exitCode=23;}
 else if(mode==='flood') process.stdout.write('x'.repeat(8192));
 else if(mode==='wait') setInterval(()=>{},1000);
+else if(mode==='inherited-pipes') {
+  process.stdout.write('partial download');
+  spawn(process.execPath, ['-e', ${JSON.stringify(helper)}, ...args.slice(1, 4)], {
+    stdio: ['inherit', 'inherit', 'inherit'],
+  }).unref();
+  if (args.includes('ignore-term')) process.on('SIGTERM', () => {});
+  setInterval(()=>{},1000);
+}
 else process.stdout.write(JSON.stringify({args,kubeconfig:process.env.KUBECONFIG}));
 `,
   );
@@ -277,4 +300,80 @@ test('kubectl preserves nonzero results, distinguishes missing executable and en
     createKubectlRunner({ binary: join(dir, 'absent') }).run(['version']),
     /Cannot find kubectl/,
   );
+});
+
+test('kubectl timeouts cancel inherited pipes and streamed transfers', async (t) => {
+  const { runner, dir } = await fixture(t);
+  for (const streamed of [false, true]) {
+    await t.test(
+      streamed ? 'streamed input/output' : 'buffered output and kill escalation',
+      async () => {
+        const name = streamed ? 'streamed' : 'buffered';
+        const release = join(dir, `${name}-release`);
+        const ready = join(dir, `${name}-ready`);
+        const exited = join(dir, `${name}-exited`);
+        const waitForHelperExit = async () => {
+          for (let attempt = 0; attempt < 100; attempt += 1) {
+            try {
+              await stat(exited);
+              return;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || attempt === 99) {
+                throw error;
+              }
+              await delay(10);
+            }
+          }
+        };
+        const output = join(dir, `${name}-download`);
+        const input = join(dir, `${name}-upload`);
+        if (streamed) {
+          await writeFile(input, Buffer.alloc(2 * 1024 * 1024, 0xa5));
+        }
+        const operation = runner.run(
+          ['mode:inherited-pipes', release, ready, exited, ...(!streamed ? ['ignore-term'] : [])],
+          undefined,
+          { timeoutMs: 2000, ...(streamed ? { inputFile: input, outputFile: output } : {}) },
+        );
+        let deadline: NodeJS.Timeout | undefined;
+        try {
+          await assert.rejects(
+            Promise.race([
+              operation,
+              new Promise<never>((_resolve, reject) => {
+                deadline = setTimeout(
+                  () =>
+                    reject(
+                      new Error('Inherited pipes outlived the command timeout and kill grace'),
+                    ),
+                  7000,
+                );
+              }),
+            ]),
+            /^Error: kubectl mode:inherited-pipes timed out after 2000ms$/,
+          );
+          assert.equal(
+            await readFile(ready, 'utf8'),
+            'ready',
+            'The helper must actually have started',
+          );
+          if (streamed) {
+            assert.equal(await readFile(output, 'utf8'), 'partial download');
+            await writeFile(output, 'replacement');
+          }
+        } finally {
+          clearTimeout(deadline);
+          // Release the test-owned helper without relying on a persisted PID. Its
+          // fallback deadline also bounds cleanup if the test process is interrupted.
+          await writeFile(release, 'release');
+          await operation.catch(() => {});
+          await waitForHelperExit();
+        }
+        if (streamed) {
+          // The released helper attempted a late write through the inherited pipe.
+          assert.equal(await readFile(output, 'utf8'), 'replacement');
+        }
+      },
+    );
+  }
 });

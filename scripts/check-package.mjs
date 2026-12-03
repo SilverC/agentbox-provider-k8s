@@ -91,7 +91,7 @@ try {
   const installed = join(install, 'node_modules', 'agentbox-provider-k8s');
   const manifest = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
   assert.equal(manifest.agentbox.providerApiVersion, 4);
-  assert.equal(manifest.license, 'GPL-2.0-only');
+  assert.equal(manifest.license, 'GPL-3.0-only');
   const vendoredSdk = join(installed, 'vendor', 'agentbox-provider-sdk');
   const integrity = JSON.parse(await readFile(join(vendoredSdk, 'integrity.json'), 'utf8'));
   for (const [filename, expected] of Object.entries(integrity.artifacts)) {
@@ -120,7 +120,7 @@ try {
   assert.match(help, /configure/);
   assert.match(
     await readFile(join(installed, 'LICENSE'), 'utf8'),
-    /GNU GENERAL PUBLIC LICENSE[\s\S]*Version 2/,
+    /GNU GENERAL PUBLIC LICENSE[\s\S]*Version 3/,
   );
   if (cliSmoke) {
     // Give the unmodified upstream CLI a genuinely separate home/filesystem.

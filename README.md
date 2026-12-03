@@ -203,22 +203,24 @@ npm run pack:check
 
 Run the full integration suite in a disposable Linux runner or VM with Docker,
 kind, kubectl, and fresh AgentBox state. It starts the actual AgentBox host relay;
-the suite refuses to run alongside existing boxes or a running relay.
+the suite refuses to run alongside existing boxes or a running relay. The separate
+native-install test also needs access to public Claude/Codex download hosts.
 
 ```sh
 agentbox_test_cli="$(mktemp -d)"
 npm install --prefix "$agentbox_test_cli" --no-audit --no-fund @madarco/agentbox@0.34.0
 node "$agentbox_test_cli/node_modules/@madarco/agentbox/bin/agentbox.js" plugin add "$PWD" --yes
 
+bash scripts/check-build-context.sh
 docker build -f runtime/Dockerfile -t agentbox-k8s-runtime:ci .
 kind create cluster --name agentbox-ci --image kindest/node:v1.34.0 --wait 120s
 kind load docker-image agentbox-k8s-runtime:ci --name agentbox-ci
-AGENTBOX_CLI_RUNTIME_DIR="$agentbox_test_cli/node_modules/@madarco/agentbox/runtime" \
-AGENTBOX_CLI_VERSION=0.34.0 \
-AGENTBOX_K8S_INTEGRATION=1 \
-AGENTBOX_K8S_CONTEXT=kind-agentbox-ci \
-AGENTBOX_K8S_IMAGE=agentbox-k8s-runtime:ci \
-  npm run test:integration
+export AGENTBOX_CLI_RUNTIME_DIR="$agentbox_test_cli/node_modules/@madarco/agentbox/runtime"
+export AGENTBOX_CLI_VERSION=0.34.0
+export AGENTBOX_K8S_CONTEXT=kind-agentbox-ci
+export AGENTBOX_K8S_IMAGE=agentbox-k8s-runtime:ci
+AGENTBOX_K8S_INTEGRATION=1 npm run test:integration
+AGENTBOX_K8S_NATIVE_INSTALL=1 node --import tsx --test test/integration/native-install.test.ts
 kind delete cluster --name agentbox-ci
 rm -rf -- "$agentbox_test_cli"
 ```
@@ -235,13 +237,17 @@ first launch and remain present after stop/start. The fixture binaries prevent
 the SDK's first-install credential fallback from masking a missing cloud stager.
 No model account is used; live login, hosted connectors and credential renewal
 remain manual acceptance checks.
+The separately opted-in native-install test then runs the real SDK installers
+in a clean box, verifies both CLI versions and persistent binary locations, and
+checks that stop/start preserves them on the same PVC. Run the two suites
+sequentially because both use the SDK's ordinary host state.
 The package check installs the packed artifact into an isolated directory and
 checks its import and CLI entrypoint. CI additionally registers and lists the
 packed plugin with the actual AgentBox 0.34.0 CLI in an ephemeral Docker container.
 
 ## License and upstream
 
-This repository retains its **GPL-2.0-only** license. The runtime downloads a
+This provider is licensed under **GPL-3.0-only**. The runtime downloads a
 small allowlist of AgentBox **MIT** runtime assets from a pinned, integrity-checked
 npm tarball; the upstream notice is included in
 [runtime/LICENSE.agentbox](runtime/LICENSE.agentbox) and the built image.
