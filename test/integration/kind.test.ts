@@ -10,13 +10,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { BoxRecord, CloudHandle, Provider } from '@madarco/agentbox-provider-sdk';
-import { createKubernetesBackend } from '../../src/backend.js';
+import { parseAllDocuments } from 'yaml';
+import { createKubernetesBackend, type KubernetesBackend } from '../../src/backend.js';
 import { resolveConfig } from '../../src/config.js';
 import { decodeIdentity } from '../../src/identity.js';
 import { createKubectlRunner } from '../../src/kubectl.js';
 import { resourceNames } from '../../src/manifests.js';
 import { createForwardManager } from '../../src/port-forward.js';
-import { CONTAINER_NAME, type BoxIdentity } from '../../src/types.js';
+import { CONTAINER_NAME, type BoxIdentity, type ResolvedConfig } from '../../src/types.js';
 
 const runFile = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -420,6 +421,263 @@ test(
         }
         assert.equal((await backend.list!()).length, 1);
       });
+
+      await t.test(
+        'developer RBAC permits own boxes and denies cross-namespace access',
+        async (rbacTest) => {
+          const accessDirectory = await mkdtemp(join(temporary, 'developers-'));
+          const example = await readFile(join(root, 'examples/namespace-rbac.yaml'), 'utf8');
+          const cleanup: Array<{ path: string; uid: string }> = [];
+          const developers: Array<{
+            config: ResolvedConfig;
+            backend: KubernetesBackend;
+            handle: CloudHandle;
+            identity: BoxIdentity;
+            username: string;
+            uid: string;
+          }> = [];
+          try {
+            // Only public cluster material is copied; admin users/client keys never enter
+            // either developer kubeconfig or a captured config-view result.
+            const authority = await runner.run(
+              [
+                'config',
+                'view',
+                '--minify',
+                '--flatten',
+                '--raw',
+                '-o',
+                'jsonpath={.clusters[0].cluster.certificate-authority-data}',
+              ],
+              config,
+            );
+            assert.ok(authority.stdout.trim(), 'The kind cluster must expose its public CA');
+            for (const name of ['alice', 'bob']) {
+              const developerNamespace = `abx-dev-${randomUUID().slice(0, 8)}-${name}`;
+              const developerContext = `${context}-${name}`;
+              const username = `system:serviceaccount:${developerNamespace}:developer`;
+              const readerName = `${developerNamespace}-reader`;
+              const administrator = { ...config, namespace: developerNamespace };
+              for (const document of parseAllDocuments(example)) {
+                assert.equal(document.errors.length, 0, 'The checked-in RBAC example must parse');
+                const kind = document.get('kind');
+                if (kind === 'Namespace') {
+                  document.setIn(['metadata', 'name'], developerNamespace);
+                }
+                if (document.hasIn(['metadata', 'namespace'])) {
+                  document.setIn(['metadata', 'namespace'], developerNamespace);
+                }
+                if (kind === 'ClusterRole' || kind === 'ClusterRoleBinding') {
+                  document.setIn(['metadata', 'name'], readerName);
+                }
+                if (kind === 'ClusterRole') {
+                  document.setIn(['rules', 0, 'resourceNames'], [developerNamespace]);
+                }
+                if (kind === 'ClusterRoleBinding') {
+                  document.setIn(['roleRef', 'name'], readerName);
+                }
+                if (kind === 'RoleBinding' || kind === 'ClusterRoleBinding') {
+                  document.setIn(['subjects', 0, 'name'], username);
+                }
+                const created = await runner.json<{ metadata: { uid: string } }>(
+                  ['create', '-f', '-', '-o', 'json'],
+                  administrator,
+                  { input: document.toString() },
+                );
+                // Exclusive create establishes ownership. Namespace deletion covers its
+                // Role, binding, account and any partially provisioned box resources.
+                const path =
+                  kind === 'Namespace'
+                    ? `/api/v1/namespaces/${developerNamespace}`
+                    : kind === 'ClusterRole'
+                      ? `/apis/rbac.authorization.k8s.io/v1/clusterroles/${readerName}`
+                      : kind === 'ClusterRoleBinding'
+                        ? `/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/${readerName}`
+                        : undefined;
+                if (path) {
+                  assert.ok(created.metadata.uid);
+                  cleanup.push({ path, uid: created.metadata.uid });
+                }
+              }
+              await runner.run(['create', 'serviceaccount', 'developer'], administrator);
+              const token = await runner.run(
+                ['create', 'token', 'developer', '--duration=30m'],
+                administrator,
+              );
+              assert.ok(token.stdout.trim(), 'The test-owned service account must receive a token');
+              const kubeconfig = join(accessDirectory, `${name}.json`);
+              await writeFile(
+                kubeconfig,
+                JSON.stringify({
+                  apiVersion: 'v1',
+                  kind: 'Config',
+                  'current-context': developerContext,
+                  clusters: [
+                    {
+                      name: 'kind',
+                      cluster: {
+                        server: config.server,
+                        'certificate-authority-data': authority.stdout.trim(),
+                      },
+                    },
+                  ],
+                  contexts: [
+                    {
+                      name: developerContext,
+                      context: { cluster: 'kind', user: name, namespace: developerNamespace },
+                    },
+                  ],
+                  users: [{ name, user: { token: token.stdout.trim() } }],
+                }),
+                { flag: 'wx', mode: 0o600 },
+              );
+              assert.equal((await stat(kubeconfig)).mode & 0o777, 0o600);
+              const developerConfig = await resolveConfig(runner, {
+                context: developerContext,
+                namespace: developerNamespace,
+                kubeconfig,
+                image,
+                cpu: config.cpu,
+                memoryGiB: config.memoryGiB,
+                diskGiB: config.diskGiB,
+                startupTimeoutMs: config.startupTimeoutMs,
+              });
+              const authenticated = await runner.json<{
+                status: { userInfo: { username: string } };
+              }>(['auth', 'whoami', '-o', 'json'], developerConfig);
+              assert.equal(authenticated.status.userInfo.username, username);
+              await runner.run(
+                ['get', 'namespace', developerNamespace, '-o', 'name'],
+                developerConfig,
+              );
+              const developerBackend = createKubernetesBackend({
+                runner,
+                resolveConfig: async () => developerConfig,
+                forwards,
+              });
+              const handle = await developerBackend.provision({ name: 'developer-box', image });
+              const developerIdentity = decodeIdentity(handle.sandboxId);
+              const workload = await runner.json<{ metadata: { uid: string } }>(
+                ['get', 'statefulset', developerIdentity.name, '-o', 'json'],
+                developerConfig,
+              );
+              assert.ok(workload.metadata.uid);
+              developers.push({
+                config: developerConfig,
+                backend: developerBackend,
+                handle,
+                identity: developerIdentity,
+                username,
+                uid: workload.metadata.uid,
+              });
+            }
+            for (const developer of developers) {
+              assert.deepEqual(
+                (await developer.backend.list!()).map((box) => box.sandboxId),
+                [developer.handle.sandboxId],
+              );
+              const seeded = await developer.backend.exec(
+                developer.handle,
+                `printf '%s' '${developer.config.namespace}' > /workspace/developer-marker`,
+              );
+              assert.equal(seeded.exitCode, 0, seeded.stderr);
+              await developer.backend.stop(developer.handle);
+              assert.equal(await developer.backend.state(developer.handle), 'stopped');
+              await developer.backend.start(developer.handle);
+              assert.equal(await developer.backend.state(developer.handle), 'running');
+            }
+            assert.equal(developers.length, 2);
+            for (const [attacker, victim] of [
+              [developers[0]!, developers[1]!],
+              [developers[1]!, developers[0]!],
+            ] as const) {
+              const victimNamespace = victim.config.namespace;
+              const probes = [
+                {
+                  args: [
+                    'get',
+                    '--raw',
+                    `/apis/apps/v1/namespaces/${victimNamespace}/statefulsets`,
+                  ],
+                  verb: 'list',
+                  resource: 'statefulsets',
+                },
+                {
+                  args: [
+                    'create',
+                    '--raw',
+                    `/api/v1/namespaces/${victimNamespace}/pods/${resourceNames(victim.identity).pod}/exec?container=${CONTAINER_NAME}&command=true&stdout=true&stderr=true`,
+                    '-f',
+                    '-',
+                  ],
+                  input: '',
+                  verb: 'create',
+                  resource: 'pods/exec',
+                },
+                {
+                  args: [
+                    'delete',
+                    '--raw',
+                    `/apis/apps/v1/namespaces/${victimNamespace}/statefulsets/${victim.identity.name}`,
+                    '-f',
+                    '-',
+                  ],
+                  input: JSON.stringify({
+                    apiVersion: 'v1',
+                    kind: 'DeleteOptions',
+                    preconditions: { uid: victim.uid },
+                  }),
+                  verb: 'delete',
+                  resource: 'statefulsets',
+                },
+              ];
+              for (const probe of probes) {
+                // A victim's saved handle contains their kubeconfig path. Explicit raw
+                // requests keep the attacker's identity while targeting the other box.
+                const denied = await runner.run(probe.args, attacker.config, {
+                  input: probe.input,
+                  allowFailure: true,
+                });
+                assert.notEqual(denied.exitCode, 0);
+                assert.match(denied.stderr, /\(Forbidden\)/);
+                assert.ok(denied.stderr.includes(`User "${attacker.username}"`), denied.stderr);
+                assert.ok(
+                  denied.stderr.includes(`cannot ${probe.verb} resource "${probe.resource}"`),
+                  denied.stderr,
+                );
+                assert.ok(denied.stderr.includes(`namespace "${victimNamespace}"`), denied.stderr);
+              }
+              const retained = await victim.backend.exec(
+                victim.handle,
+                'cat /workspace/developer-marker',
+              );
+              assert.equal(retained.exitCode, 0, retained.stderr);
+              assert.equal(retained.stdout, victimNamespace);
+            }
+            for (const developer of developers) {
+              await developer.backend.destroy(developer.handle);
+              assert.equal(await developer.backend.get(developer.handle.sandboxId), null);
+              assert.deepEqual(await developer.backend.list!(), []);
+            }
+          } finally {
+            for (const owned of cleanup.reverse()) {
+              try {
+                await runner.run(['delete', '--raw', owned.path, '-f', '-'], config, {
+                  input: JSON.stringify({
+                    apiVersion: 'v1',
+                    kind: 'DeleteOptions',
+                    preconditions: { uid: owned.uid },
+                    propagationPolicy: 'Background',
+                  }),
+                });
+              } catch (error) {
+                rbacTest.diagnostic(`RBAC fixture cleanup: ${String(error)}`);
+              }
+            }
+            await rm(accessDirectory, { recursive: true, force: true });
+          }
+        },
+      );
 
       await t.test(
         'actual SDK create seeds native accounts and a Git workspace with a capable cold host relay',

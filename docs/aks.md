@@ -122,6 +122,10 @@ their own namespace, adapting every namespace/resource name and subject in the
 independent boxes there using ordinary AgentBox commands. A dashboard or custom
 operator is not required.
 
+The [kind suite](../test/integration/kind.test.ts) exercises the RBAC example with
+two restricted identities. Each manages its own box, while cross-namespace list,
+exec and deletion requests must be rejected.
+
 | Boundary                                    | Mechanism                                                                    |
 | ------------------------------------------- | ---------------------------------------------------------------------------- |
 | Who may list, exec, change or delete boxes  | Per-developer namespace and Kubernetes RBAC                                  |
