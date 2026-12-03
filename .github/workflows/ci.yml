@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run pack:check
+        env:
+          AGENTBOX_K8S_CLI_SMOKE: '1'
+      - name: Check runtime shell syntax
+        run: bash -n runtime/entrypoint.sh runtime/profile.sh
+
+  kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      AGENTBOX_K8S_INTEGRATION: '1'
+      AGENTBOX_K8S_CONTEXT: kind-agentbox-ci
+      AGENTBOX_K8S_IMAGE: agentbox-k8s-runtime:ci
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install pinned kind and kubectl
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSLo /tmp/kind-linux-amd64 https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64
+          curl -fsSLo /tmp/kind-linux-amd64.sha256sum https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64.sha256sum
+          (cd /tmp && sha256sum -c kind-linux-amd64.sha256sum)
+          sudo install -m 0755 /tmp/kind-linux-amd64 /usr/local/bin/kind
+          curl -fsSLo /tmp/kubectl https://dl.k8s.io/release/v1.34.0/bin/linux/amd64/kubectl
+          curl -fsSLo /tmp/kubectl.sha256 https://dl.k8s.io/release/v1.34.0/bin/linux/amd64/kubectl.sha256
+          (cd /tmp && printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum -c -)
+          sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+      - name: Build and load runtime
+        run: |
+          docker build -f runtime/Dockerfile -t "$AGENTBOX_K8S_IMAGE" .
+          kind create cluster --name agentbox-ci --image kindest/node:v1.34.0 --wait 120s
+          kind load docker-image "$AGENTBOX_K8S_IMAGE" --name agentbox-ci
+      - name: Exercise real Kubernetes lifecycle and bridge recovery
+        run: npm run test:integration
+      - name: Kubernetes diagnostics
+        if: failure()
+        run: |
+          kubectl --context kind-agentbox-ci get pods,pvc,sts -A -o wide || true
+          kubectl --context kind-agentbox-ci get events -A --sort-by=.metadata.creationTimestamp || true
+      - name: Delete ephemeral cluster
+        if: always()
+        run: kind delete cluster --name agentbox-ci

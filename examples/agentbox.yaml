@@ -1,0 +1,4 @@
+box:
+  provider: kubernetes
+# Configure the context, namespace, runtime image and default resources with
+# agentbox-k8s configure; they are local provider settings, not account secrets.

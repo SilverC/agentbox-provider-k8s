@@ -1,0 +1,68 @@
+# Apply as a cluster administrator. Replace the User subject in BOTH bindings
+# with the identity your kubeconfig authenticates, or use an appropriate Group.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentbox
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentbox-developer
+  namespace: agentbox
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/exec, pods/portforward]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [services, persistentvolumeclaims]
+    verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [get, list, watch, create, patch, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentbox-developer
+  namespace: agentbox
+subjects:
+  - kind: User
+    name: replace-with-your-kubernetes-user
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: agentbox-developer
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentbox-namespace-reader
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [agentbox]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentbox-namespace-reader
+subjects:
+  - kind: User
+    name: replace-with-your-kubernetes-user
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: ClusterRole
+  name: agentbox-namespace-reader
+  apiGroup: rbac.authorization.k8s.io

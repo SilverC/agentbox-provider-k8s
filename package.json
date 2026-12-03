@@ -1,0 +1,54 @@
+{
+  "name": "agentbox-provider-k8s",
+  "version": "0.1.0",
+  "description": "Kubernetes and AKS provider for AgentBox with persistent workspaces and native account sessions",
+  "type": "module",
+  "license": "GPL-2.0-only",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "agentbox-k8s": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "runtime",
+    "examples",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "agentbox": {
+    "providerApiVersion": 4
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SilverC/agentbox-provider-k8s.git"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "test:integration": "node --import tsx --test test/integration/*.test.ts",
+    "check": "npm run typecheck && npm test && npm run build",
+    "pack:check": "npm run build && node scripts/check-package.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@madarco/agentbox-provider-sdk": "4.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "4.20.6",
+    "typescript": "5.9.3"
+  }
+}

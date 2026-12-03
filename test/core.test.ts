@@ -1,0 +1,143 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile, chmod, rm, mkdir, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createKubectlRunner, KubectlCommandError } from '../src/kubectl.js';
+import { renderExecCommand } from '../src/shell.js';
+import { createIdentity, encodeIdentity, decodeIdentity, assertCluster, assertManaged } from '../src/identity.js';
+import { readProviderConfig, saveProviderConfig, resolveConfig } from '../src/config.js';
+import { INSTANCE_LABEL, MANAGED_BY, MANAGED_LABEL, type CommandOptions, type KubeTarget, type KubectlRunner, type ResolvedConfig } from '../src/types.js';
+
+const exec = promisify(execFile);
+const config: ResolvedConfig = {
+  context:'dev', namespace:'agents-casey', kubeconfig:'/tmp/kubeconfig', server:'https://cluster.example.test',
+  image:'example.test/runtime:1', cpu:2, memoryGiB:4, diskGiB:20,
+  startupTimeoutMs:5000, commandTimeoutMs:5000, kubectl:'kubectl',
+};
+
+test('saved identity survives current-context changes and rejects a retargeted cluster', async () => {
+  const identity = decodeIdentity(encodeIdentity(createIdentity(config,'A complicated / Box Name'.repeat(8))));
+  assert.equal(identity.context,'dev');
+  assert.equal(identity.namespace,'agents-casey');
+  assert.ok(identity.name.length <= 54);
+  const seen: unknown[] = [];
+  const runner: KubectlRunner = {
+    binary:'kubectl', run:async () => {throw new Error('unexpected');},
+    async json<T>(_args: string[],target?: KubeTarget) { seen.push(target); return { contexts:[{name:'dev'}], clusters:[{cluster:{server:'https://different.test'}}] } as T; },
+  };
+  await assert.rejects(assertCluster(runner,identity),/no longer points/);
+  assert.deepEqual(seen,[identity]);
+  for (const invalid of ['other','k8s:v1:not-json', 'k8s:v1:'+Buffer.from(JSON.stringify({...identity,namespace:'--all-namespaces'})).toString('base64url')]) {
+    assert.throws(() => decodeIdentity(invalid),/Invalid Kubernetes/);
+  }
+});
+
+test('a resource with the right name but different instance ownership is refused', () => {
+  const identity = createIdentity(config,'backend');
+  const owned = {metadata:{namespace:identity.namespace, labels:{[MANAGED_LABEL]:MANAGED_BY,[INSTANCE_LABEL]:identity.instanceId}}};
+  assert.doesNotThrow(() => assertManaged(owned,identity));
+  assert.throws(() => assertManaged({...owned, metadata:{...owned.metadata, labels:{...owned.metadata.labels,[INSTANCE_LABEL]:'other'}}},identity),/not owned/);
+  assert.throws(() => assertManaged({...owned,metadata:{...owned.metadata,namespace:'someone-else'}},identity),/not owned/);
+});
+
+test('exec preserves literal env/cwd values while returning the remote command exit status', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'agentbox-shell-'));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const cwd = join(dir,"a ' quoted workspace");
+  await mkdir(cwd);
+  const value = "$(touch SHOULD_NOT_EXIST) `id` ' ; $HOME\nsecond line";
+  const argv = renderExecCommand('printf "%s\\n%s" "$PAYLOAD" "$PWD"', {user:'root',cwd,env:{PAYLOAD:value}});
+  const out = await exec(argv[0]!,argv.slice(1));
+  assert.equal(out.stdout,`${value}\n${cwd}`);
+  await assert.rejects(stat(join(cwd,'SHOULD_NOT_EXIST')), {code:'ENOENT'});
+  assert.deepEqual(renderExecCommand('true').slice(0,6),['sudo','-n','-u','vscode','-H','bash']);
+  assert.throws(() => renderExecCommand('true',{env:{'A; echo nope':'x'}}),/environment variable/);
+  assert.throws(() => renderExecCommand('true',{user:'root; id'}),/execution user/);
+  const fail = renderExecCommand('exit 17',{user:'root'});
+  await assert.rejects(exec(fail[0]!,fail.slice(1)),{code:17});
+});
+
+test('configuration persists without credentials and environment overrides are validated', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'agentbox-config-'));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const env = {AGENTBOX_K8S_CONFIG:join(dir,'settings.json')};
+  await saveProviderConfig({context:'saved',namespace:'dev',image:'runtime:v1',cpu:2},env);
+  assert.equal((await stat(env.AGENTBOX_K8S_CONFIG)).mode & 0o777,0o600);
+  const overridden = readProviderConfig({...env, AGENTBOX_K8S_CPU:'3.5', AGENTBOX_K8S_NAMESPACE:'dev-b'});
+  assert.equal(overridden.context,'saved');
+  assert.equal(overridden.cpu,3.5);
+  assert.equal(overridden.namespace,'dev-b');
+  assert.throws(() => readProviderConfig({...env,AGENTBOX_K8S_CPU:'NaN'}),/positive number/);
+  assert.throws(() => readProviderConfig({...env,AGENTBOX_K8S_NAMESPACE:'dev/other'}),/DNS label/);
+  assert.throws(() => readProviderConfig({...env,AGENTBOX_K8S_DISK_GIB:'1.2'}),/whole number/);
+  await writeFile(env.AGENTBOX_K8S_CONFIG,'{"apiKey":"not-a-setting"}');
+  assert.throws(() => readProviderConfig(env),/Unknown Kubernetes provider setting/);
+});
+
+test('config resolver pins the selected context, namespace and API server', async () => {
+  const calls: Array<{args:string[];env:unknown}> = [];
+  const runner: KubectlRunner = {
+    binary:'kubectl',run:async () => {throw new Error('unexpected');},
+    async json<T>(args: string[],_target?: KubeTarget,options?: CommandOptions) {
+      calls.push({args,env:options?.env});
+      return {'current-context':'saved',contexts:[{name:'saved',context:{namespace:'from-context'}}],clusters:[{cluster:{server:config.server}}]} as T;
+    },
+  };
+  const resolved = await resolveConfig(runner,{context:'saved',kubeconfig:'/tmp/kubeconfig',image:'runtime:v1'});
+  assert.equal(resolved.namespace,'from-context');
+  assert.equal(resolved.server,config.server);
+  assert.deepEqual(calls[0]?.args,['config','view','--minify','--context','saved','-o','json']);
+  assert.deepEqual(calls[0]?.env,{KUBECONFIG:'/tmp/kubeconfig'});
+});
+
+async function fixture(t: {after(fn:()=>Promise<void>):void}) {
+  const dir = await mkdtemp(join(tmpdir(),'agentbox-kubectl-'));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const binary = join(dir,'kubectl-fixture.mjs');
+  await writeFile(binary, `#!/usr/bin/env node
+import {writeFileSync} from 'node:fs';
+const args=process.argv.slice(2);
+const mode=args.find(x=>x.startsWith('mode:'))?.slice(5);
+if(mode==='echo') process.stdin.pipe(process.stdout);
+else if(mode==='fail') {process.stderr.write('remote command failed');process.exitCode=23;}
+else if(mode==='flood') process.stdout.write('x'.repeat(8192));
+else if(mode==='wait') setInterval(()=>{},1000);
+else process.stdout.write(JSON.stringify({args,kubeconfig:process.env.KUBECONFIG}));
+`);
+  await chmod(binary,0o755);
+  return {dir,runner:createKubectlRunner({binary,timeoutMs:2000})};
+}
+
+test('kubectl uses argument arrays and the saved kubeconfig without shell interpolation', async t => {
+  const {dir,runner} = await fixture(t);
+  const target = createIdentity({...config,kubeconfig:join(dir,'kube file')},'shell');
+  const result = await runner.json<{args:string[];kubeconfig:string}>(['get','pods','$(touch NEVER)'],target);
+  assert.deepEqual(result.args,['--context','dev','--namespace','agents-casey','get','pods','$(touch NEVER)']);
+  assert.equal(result.kubeconfig,target.kubeconfig);
+});
+
+test('kubectl streaming transfers preserve arbitrary bytes and file paths with spaces', async t => {
+  const {dir,runner} = await fixture(t);
+  const input = join(dir,'input bytes');
+  const output = join(dir,'output bytes');
+  const bytes = Buffer.alloc(2*1024*1024);
+  for(let i=0;i<bytes.length;i++) bytes[i]=i%256;
+  await writeFile(input,bytes);
+  const result = await runner.run(['mode:echo'],undefined,{inputFile:input,outputFile:output,maxOutputBytes:32});
+  assert.equal(result.stdout,'');
+  assert.deepEqual(await readFile(output),bytes);
+  await assert.rejects(runner.run(['mode:echo'],undefined,{inputFile:input,input:'also input'}),/mutually exclusive/);
+});
+
+test('kubectl preserves nonzero results, distinguishes missing executable and enforces limits', async t => {
+  const {runner,dir} = await fixture(t);
+  const result = await runner.run(['mode:fail'],undefined,{allowFailure:true});
+  assert.equal(result.exitCode,23);
+  await assert.rejects(runner.run(['mode:fail']),KubectlCommandError);
+  await assert.rejects(runner.run(['mode:flood'],undefined,{maxOutputBytes:1024}),/output exceeded/);
+  await assert.rejects(runner.run(['mode:wait'],undefined,{timeoutMs:150}),/timed out/);
+  await assert.rejects(createKubectlRunner({binary:join(dir,'absent')}).run(['version']),/Cannot find kubectl/);
+});
