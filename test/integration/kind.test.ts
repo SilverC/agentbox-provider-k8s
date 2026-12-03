@@ -281,6 +281,7 @@ test(
           await exec(second, 'test ! -e /home/vscode/home-marker && printf independent'),
           'independent',
         );
+        await backend.stop(second);
       });
 
       await t.test('the real control runtime and authenticated bridge start', async () => {
