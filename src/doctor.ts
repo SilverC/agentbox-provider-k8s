@@ -78,7 +78,13 @@ export function createDoctorChecks(
       ];
       const permissions = await Promise.all(
         required.map(async ([verb, resource]) => {
-          const r = await runner.run(['auth', 'can-i', verb!, resource!], config, {
+          // kubectl interprets resource/name separately from --subresource.
+          const [resourceType, subresource] = resource!.split('/');
+          const args = ['auth', 'can-i', verb!, resourceType!];
+          if (subresource) {
+            args.push(`--subresource=${subresource}`);
+          }
+          const r = await runner.run(args, config, {
             allowFailure: true,
             timeoutMs: 15_000,
           });
