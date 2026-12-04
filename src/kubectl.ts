@@ -27,7 +27,7 @@ export class KubectlCommandError extends Error {
 }
 
 export function createKubectlRunner(
-  options: { binary?: string; timeoutMs?: number } = {},
+  options: { binary?: string; timeoutMs?: number; signal?: AbortSignal } = {},
 ): KubectlRunner {
   const binary = options.binary ?? process.env.AGENTBOX_K8S_KUBECTL ?? 'kubectl';
   const defaultTimeout = options.timeoutMs ?? 120_000;
@@ -36,6 +36,7 @@ export function createKubectlRunner(
     target?: KubeTarget,
     opts: CommandOptions = {},
   ): Promise<CommandResult> {
+    options.signal?.throwIfAborted();
     if (opts.input !== undefined && opts.inputFile !== undefined) {
       throw new Error('input and inputFile are mutually exclusive');
     }
@@ -48,6 +49,7 @@ export function createKubectlRunner(
       env: { ...kubectlEnv(target), ...opts.env },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      signal: options.signal,
     });
     let failure: Error | undefined;
     let killTimer: NodeJS.Timeout | undefined;

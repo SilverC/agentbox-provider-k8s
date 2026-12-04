@@ -18,6 +18,7 @@ Configure options:
   --kubeconfig <paths>       Kubeconfig path(s), using the platform path delimiter
   --storage-class <name>     PVC storage class (defaults to cluster default)
   --runtime-class <name>     Optional Kubernetes RuntimeClass
+  --forward-transport <mode> kubectl (default), or exec for Kata guest ports
   --service-account <name>   Optional workload service account
   --image-pull-secret <name> Namespace image-pull Secret for a private registry
   --cpu <cores>             Default CPU request/limit (2)
@@ -43,6 +44,7 @@ async function main(): Promise<void> {
       kubeconfig: { type: 'string' },
       'storage-class': { type: 'string' },
       'runtime-class': { type: 'string' },
+      'forward-transport': { type: 'string' },
       'service-account': { type: 'string' },
       'image-pull-secret': { type: 'string' },
       cpu: { type: 'string' },
@@ -69,6 +71,7 @@ async function main(): Promise<void> {
       kubeconfig: 'kubeconfig',
       'storage-class': 'storageClass',
       'runtime-class': 'runtimeClass',
+      'forward-transport': 'forwardTransport',
       'service-account': 'serviceAccount',
       'image-pull-secret': 'imagePullSecret',
       cpu: 'cpu',

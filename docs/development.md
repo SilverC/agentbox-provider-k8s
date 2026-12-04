@@ -99,6 +99,14 @@ grace before forceful termination. A credential helper retaining inherited pipes
 cannot keep the caller waiting. Detached helper process trees remain the
 authentication plugin's responsibility.
 
+The [forward worker](../src/port-forward-worker.ts) records its selected transport
+and Pod UID, so a mode change or replacement cannot reuse the old connection.
+Exec forwarding rechecks identity after its guest helper starts and before
+releasing client data. Its [stream protocol](../src/exec-tunnel.ts) distinguishes
+TCP half-close from exec cancellation, preserving responses and pending uploads.
+Setup, stalled writes, and final draining have bounded waits; healthy idle
+connections remain open. Shutdown closes only that worker's sockets and children.
+
 ## Review the final change
 
 Apply deslop and test-audit to the selected scope, then freeze the diff for a fresh

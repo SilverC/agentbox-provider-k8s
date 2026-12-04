@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { createConnection } from 'node:net';
+import { createConnection, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createKubectlRunner } from '../src/kubectl.js';
 import {
   createForwardManager,
@@ -37,7 +37,9 @@ async function accepts(url: string): Promise<boolean> {
 interface FakeState {
   target: BoxIdentity;
   podUid: string;
-  behavior?: 'fail' | 'hang';
+  behavior?: 'fail' | 'hang' | 'exec-hang';
+  replacePodOnExec?: string;
+  execInputDelayMs?: number;
 }
 interface ForwardEvent {
   kind: string;
@@ -45,6 +47,7 @@ interface ForwardEvent {
   args?: string[];
   kubeconfig?: string;
   port?: number;
+  relayPid?: number;
 }
 
 async function fixture() {
@@ -70,10 +73,17 @@ async function fixture() {
       String.raw`
 const fs = require('node:fs');
 const net = require('node:net');
+const {spawn} = require('node:child_process');
+const {Transform} = require('node:stream');
 const state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
 const args = process.argv.slice(2);
 const event = value => fs.appendFileSync(EVENT_FILE, JSON.stringify({pid:process.pid,...value})+'\n');
 const labels = {'app.kubernetes.io/managed-by':'agentbox-provider-k8s','agentbox.dev/instance':state.target.instanceId};
+if(!args.includes('config') && args[args.indexOf('--namespace')+1]!==state.target.namespace) {
+  event({kind:'denied',args});
+  process.stderr.write('Error from server (Forbidden): developer cannot access this namespace\n');
+  process.exit(1);
+}
 if(args.includes('config')) {
   process.stdout.write(JSON.stringify({clusters:[{cluster:{server:state.target.server}}],contexts:[{name:state.target.context}]}));
 } else if(args.includes('get')) {
@@ -93,6 +103,38 @@ if(args.includes('config')) {
     });
     process.on('SIGTERM',()=>{event({kind:'stop'});server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),100).unref();});
   }
+} else if(args.includes('exec')) {
+  const command=args.slice(args.indexOf('--')+1);
+  if(JSON.stringify(command.slice(0,6))!==JSON.stringify(['sudo','-n','-u','vscode','-H','--'])) {
+    process.stderr.write('unexpected exec user wrapper\n');process.exit(2);
+  }
+  if(state.replacePodOnExec) {
+    fs.writeFileSync(STATE_FILE,JSON.stringify({...state,podUid:state.replacePodOnExec,replacePodOnExec:undefined}));
+    event({kind:'pod-replaced'});
+  }
+  let relay;
+  if(state.behavior==='exec-hang') {
+    event({kind:'exec-pending',args,kubeconfig:process.env.KUBECONFIG});
+    setInterval(()=>{},1000);
+  } else {
+    // Only Kubernetes/user switching is faked: run the production Python relay.
+    relay=spawn(command[6],command.slice(7),{stdio:state.execInputDelayMs?['pipe','inherit','inherit']:'inherit'});
+    if(state.execInputDelayMs) {
+      process.stdin.pipe(new Transform({highWaterMark:65536,transform(chunk,encoding,callback){
+        setTimeout(()=>callback(null,chunk),state.execInputDelayMs);
+      }})).pipe(relay.stdin);
+      relay.stdin.on('error',()=>{});
+    }
+    event({kind:'exec',args,kubeconfig:process.env.KUBECONFIG,relayPid:relay.pid});
+    relay.once('error',()=>process.exit(2));
+    relay.once('exit',code=>process.exit(code??1));
+  }
+  // Do not signal Python here. Closing the real exec pipes must cancel it.
+  process.on('SIGTERM',()=>{
+    event({kind:'exec-stop'});
+    if(!relay) process.exit(0);
+    else setTimeout(()=>process.exit(0),2000).unref();
+  });
 } else {process.stderr.write('unexpected fake kubectl command');process.exit(2);}
 `
         .replaceAll('STATE_FILE', JSON.stringify(stateFile))
@@ -137,6 +179,74 @@ if(args.includes('config')) {
   };
 }
 
+async function waitFor<T>(read: () => Promise<T>, accept: (value: T) => boolean): Promise<T> {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const value = await read();
+    if (accept(value)) {
+      return value;
+    }
+    await delay(30);
+  }
+  throw new Error('Forwarding observation did not converge within 8 seconds');
+}
+
+async function listen(t: TestContext, onConnection: (socket: Socket) => void): Promise<number> {
+  const sockets = new Set<Socket>();
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.once('close', () => sockets.delete(socket));
+    onConnection(socket);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(async () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return address.port;
+}
+
+function exchange(url: string, payload: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host: '127.0.0.1', port: Number(new URL(url).port) });
+    const chunks: Buffer[] = [];
+    socket.setTimeout(8000, () => socket.destroy(new Error('Tunnel response timed out')));
+    socket.once('error', reject);
+    socket.once('connect', () => socket.end(payload));
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    socket.once('end', () => {
+      socket.destroy();
+      if (chunks.length === 0) {
+        reject(new Error('Tunnel closed before returning data'));
+      } else {
+        resolve(Buffer.concat(chunks));
+      }
+    });
+  });
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+      return false;
+    }
+    throw error;
+  }
+}
+
 test('concurrent callers share one detached loopback forward and stop only its authenticated owner', async (t) => {
   const f = await fixture();
   t.after(f.cleanup);
@@ -159,8 +269,15 @@ test('concurrent callers share one detached loopback forward and stop only its a
   assert.ok(spawn.args?.includes('127.0.0.1'));
   assert.ok(!spawn.args?.includes('0.0.0.0'));
 
-  // A malicious/stale PID in saved metadata must not turn stop into kill(PID).
   const pointer = await f.pointer();
+  // Pointers saved before transport selection must continue to reuse native forwarding.
+  const { transport: _transport, ...legacyPointer } = pointer;
+  await writeFile(
+    join(f.stateDir, forwardTargetKey(f.target), 'port-8788.json'),
+    JSON.stringify(legacyPointer),
+  );
+  assert.equal(await f.manager.ensure(f.target, 8788), results[0]);
+  assert.equal((await f.events()).filter((event) => event.kind === 'spawn').length, 1);
   const statusPath = join(
     f.stateDir,
     forwardTargetKey(f.target),
@@ -169,6 +286,7 @@ test('concurrent callers share one detached loopback forward and stop only its a
     'status.json',
   );
   const status = JSON.parse(await readFile(statusPath, 'utf8')) as ForwardWorkerStatus;
+  // A malicious/stale PID in saved metadata must not turn stop into kill(PID).
   status.workerPid = process.pid;
   await writeFile(statusPath, JSON.stringify(status));
   await f.manager.stop(f.target);
@@ -250,4 +368,226 @@ test('cluster changes and invalid ports are rejected before creating a forwardin
   await f.update({ target: { ...f.target, server: 'https://different.example' } });
   await assert.rejects(f.manager.ensure(f.target, 8788), /saved cluster/);
   assert.equal((await f.events()).length, 0);
+});
+
+test('exec forwarding streams concurrent binary data and drains responses after client half-close', async (t) => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const greeting = randomBytes(31);
+  const trailer = randomBytes(37);
+  const port = await listen(t, (socket) => {
+    socket.write(greeting);
+    socket.pipe(socket, { end: false });
+    socket.pause();
+    setTimeout(() => socket.resume(), 80).unref();
+    socket.once('end', () => socket.end(trailer));
+  });
+  const url = await f.manager.ensure(f.target, port, 'exec');
+  const payloads = [
+    randomBytes(2 * 1024 * 1024 + 97),
+    randomBytes(1024 * 1024 + 31),
+    randomBytes(65537),
+  ];
+  const responses = await Promise.all(payloads.map((payload) => exchange(url, payload)));
+  responses.forEach((response, index) => {
+    assert.deepEqual(response, Buffer.concat([greeting, payloads[index]!, trailer]));
+  });
+  const events = await f.events();
+  assert.equal(events.filter((event) => event.kind === 'spawn').length, 0);
+  const executions = events.filter((event) => event.kind === 'exec');
+  assert.ok(executions.length >= payloads.length);
+  for (const event of executions) {
+    assert.equal(event.kubeconfig, f.target.kubeconfig);
+    assert.deepEqual(event.args?.slice(0, 4), [
+      '--context',
+      f.target.context,
+      '--namespace',
+      f.target.namespace,
+    ]);
+    assert.ok(event.args?.includes('-i'));
+    assert.ok(event.args?.includes('-I'), 'The guest Python relay must use isolated imports');
+    assert.ok(!event.args?.some((arg) => ['-t', '-it', '--tty'].includes(arg)));
+  }
+});
+
+test('exec forwarding preserves uploads after the guest half-closes its response', async (t) => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  await f.update({ execInputDelayMs: 20 });
+  const response = randomBytes(512 * 1024 + 19);
+  const payload = randomBytes(2 * 1024 * 1024 + 7);
+  const uploads: Buffer[] = [];
+  const port = await listen(t, (socket) => {
+    const chunks: Buffer[] = [];
+    socket.end(response);
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    socket.once('end', () => {
+      if (chunks.length > 0) {
+        uploads.push(Buffer.concat(chunks));
+      }
+    });
+  });
+  const url = await f.manager.ensure(f.target, port, 'exec');
+  const socket = createConnection({
+    host: '127.0.0.1',
+    port: Number(new URL(url).port),
+    allowHalfOpen: true,
+  });
+  t.after(() => socket.destroy());
+  const received = await new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    socket.setTimeout(8000, () => socket.destroy(new Error('Guest half-close timed out')));
+    socket.once('error', reject);
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    socket.once('end', () => {
+      socket.end(payload);
+      resolve(Buffer.concat(chunks));
+    });
+  });
+  assert.deepEqual(received, response);
+  await waitFor(
+    async () => uploads,
+    (values) => values.length === 1,
+  );
+  assert.deepEqual(uploads[0], payload);
+});
+
+test('exec forwards replace other transports and refuse stale Pod UIDs or unauthorized namespaces', async (t) => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const port = await listen(t, (socket) => socket.pipe(socket));
+  const native = await f.manager.ensure(f.target, port);
+  const nativeWorker = (await f.pointer(port)).workerId;
+  const tunneled = await f.manager.ensure(f.target, port, 'exec');
+  assert.notEqual((await f.pointer(port)).workerId, nativeWorker);
+  assert.equal((await f.pointer(port)).transport, 'exec');
+  assert.equal(await accepts(native), false);
+  const payload = randomBytes(4097);
+  assert.deepEqual(await exchange(tunneled, payload), payload);
+  await f.update({ podUid: 'pod-uid-replacement' });
+  const before = (await f.events()).filter((event) => event.kind === 'exec').length;
+  await assert.rejects(exchange(tunneled, payload), /closed before returning data|ECONNRESET/);
+  assert.equal((await f.events()).filter((event) => event.kind === 'exec').length, before);
+  await assert.rejects(
+    f.manager.ensure({ ...f.target, namespace: 'dev-b' }, port, 'exec'),
+    /Forbidden/,
+  );
+  assert.equal((await f.events()).filter((event) => event.kind === 'exec').length, before);
+  const replacement = await f.manager.ensure(f.target, port, 'exec');
+  assert.equal((await f.pointer(port)).podUid, 'pod-uid-replacement');
+  assert.deepEqual(await exchange(replacement, payload), payload);
+  const restored = await f.manager.ensure(f.target, port, 'kubectl');
+  assert.equal((await f.pointer(port)).transport, 'kubectl');
+  assert.equal(await accepts(replacement), false);
+  assert.equal(await accepts(restored), true);
+});
+
+test('exec startup rechecks Pod UID before releasing queued bytes into a replacement guest', async (t) => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const guests: Socket[] = [];
+  const received: Buffer[] = [];
+  const port = await listen(t, (socket) => {
+    guests.push(socket);
+    socket.on('data', (chunk: Buffer) => received.push(chunk));
+    socket.once('end', () => socket.end());
+  });
+  const url = await f.manager.ensure(f.target, port, 'exec');
+  await f.update({ replacePodOnExec: 'pod-uid-during-exec' });
+  const before = guests.length;
+  await assert.rejects(
+    exchange(url, randomBytes(128 * 1024 + 7)),
+    /closed before returning data|ECONNRESET/,
+  );
+  assert.ok(guests.length > before, 'The real Python relay reached the guest TCP socket');
+  assert.ok((await f.events()).some((event) => event.kind === 'pod-replaced'));
+  await waitFor(async () => guests.every((socket) => socket.destroyed), Boolean);
+  assert.equal(Buffer.concat(received).length, 0, 'No client bytes may cross the Pod replacement');
+});
+
+test('exec client cancellation and owned stop close guest sockets and reap active or pending children', async (t) => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const peers = new Map<string, Socket>();
+  const port = await listen(t, (socket) => {
+    let marker = '';
+    let identified = false;
+    socket.on('data', (chunk: Buffer) => {
+      if (identified) {
+        return;
+      }
+      marker += chunk.toString();
+      if (['cancel-me', 'blocked-me', 'stop-me'].includes(marker)) {
+        identified = true;
+        peers.set(marker, socket);
+        if (marker === 'blocked-me') {
+          socket.pause();
+        }
+      }
+    });
+    socket.once('end', () => socket.end());
+  });
+  let url = await f.manager.ensure(f.target, port, 'exec');
+  const connect = async (marker: string) => {
+    const socket = createConnection({ host: '127.0.0.1', port: Number(new URL(url).port) });
+    socket.on('error', () => {});
+    t.after(() => socket.destroy());
+    await new Promise<void>((resolve, reject) => {
+      socket.once('error', reject);
+      socket.once('connect', () => {
+        socket.write(marker);
+        resolve();
+      });
+    });
+    return socket;
+  };
+  const noChildren = async () =>
+    (await f.events())
+      .filter((event) => event.kind === 'exec' || event.kind === 'exec-pending')
+      .every((event) => !alive(event.pid) && (!event.relayPid || !alive(event.relayPid)));
+  const cancelled = await connect('cancel-me');
+  const cancelledPeer = await waitFor(
+    async () => peers.get('cancel-me'),
+    (peer) => peer !== undefined,
+  );
+  cancelled.resetAndDestroy();
+  await waitFor(async () => cancelledPeer!.destroyed, Boolean);
+  await waitFor(noChildren, Boolean);
+
+  const blocked = await connect('blocked-me');
+  const blockedPeer = await waitFor(
+    async () => peers.get('blocked-me'),
+    (peer) => peer !== undefined,
+  );
+  let uploaded = false;
+  blocked.write(Buffer.alloc(32 * 1024 * 1024, 0xa5), (error) => {
+    uploaded = !error;
+  });
+  await delay(300);
+  assert.equal(uploaded, false, 'The paused guest must backpressure the real tunnel');
+  assert.ok(blocked.writableLength > 0);
+  blocked.resetAndDestroy();
+  await waitFor(noChildren, Boolean);
+  blockedPeer!.resume();
+  await waitFor(async () => blockedPeer!.destroyed, Boolean);
+
+  await connect('stop-me');
+  const stoppedPeer = await waitFor(
+    async () => peers.get('stop-me'),
+    (peer) => peer !== undefined,
+  );
+  await f.manager.stop(f.target);
+  await waitFor(async () => stoppedPeer!.destroyed, Boolean);
+  await waitFor(noChildren, Boolean);
+  assert.equal(await accepts(url), false);
+
+  await f.update({ behavior: 'exec-hang' });
+  url = await f.manager.ensure(f.target, port, 'exec');
+  await connect('pending-exec');
+  await waitFor(f.events, (events) =>
+    events.some((event) => event.kind === 'exec-pending' && alive(event.pid)),
+  );
+  await f.manager.stop(f.target);
+  await waitFor(noChildren, Boolean);
+  assert.equal(await accepts(url), false);
 });

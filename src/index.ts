@@ -27,7 +27,7 @@ export { createKubectlRunner } from './kubectl.js';
 export { createForwardManager } from './port-forward.js';
 export { resolveConfig, configureProvider, readProviderConfig } from './config.js';
 export { decodeIdentity, encodeIdentity } from './identity.js';
-export type { BoxIdentity, ProviderConfig, ResolvedConfig } from './types.js';
+export type { BoxIdentity, ForwardTransport, ProviderConfig, ResolvedConfig } from './types.js';
 
 export const kubernetesDescriptor: ProviderDescriptor = {
   name: PROVIDER_NAME,

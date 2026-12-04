@@ -68,7 +68,7 @@ export function createDoctorChecks(
         ['watch', 'statefulsets.apps'],
         ['get', 'pods'],
         ['create', 'pods/exec'],
-        ['create', 'pods/portforward'],
+        ...(config.forwardTransport === 'exec' ? [] : [['create', 'pods/portforward']]),
         ['create', 'services'],
         ['get', 'services'],
         ['delete', 'services'],
@@ -98,7 +98,7 @@ export function createDoctorChecks(
               label: 'permissions',
               status: 'ok',
               detail:
-                'Required workload, exec, storage, and port-forward permissions are available',
+                'Required workload, exec, storage, and selected forwarding permissions are available',
             },
       );
     } catch (error) {

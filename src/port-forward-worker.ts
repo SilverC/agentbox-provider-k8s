@@ -1,8 +1,10 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
-import { createServer, type Socket } from 'node:net';
+import { createServer, type Server, type Socket } from 'node:net';
+import { bridgeExecSocket, EXEC_TUNNEL_SCRIPT } from './exec-tunnel.js';
 import { assertCluster, assertRunningPod } from './identity.js';
 import { buildKubectlArgs, createKubectlRunner, kubectlEnv } from './kubectl.js';
+import { BOX_USER, CONTAINER_NAME } from './types.js';
 import {
   writeForwardStatus,
   type ForwardWorkerConfig,
@@ -29,10 +31,12 @@ async function readConfig(): Promise<ForwardWorkerConfig> {
     value.remotePort > 65535 ||
     !Number.isFinite(value.startupTimeoutMs) ||
     value.startupTimeoutMs < 1 ||
-    value.startupTimeoutMs > 300_000
+    value.startupTimeoutMs > 300_000 ||
+    (value.transport !== undefined && value.transport !== 'kubectl' && value.transport !== 'exec')
   ) {
     throw new Error('Invalid forward worker configuration.');
   }
+  value.transport ??= 'kubectl';
   return value;
 }
 
@@ -45,17 +49,36 @@ async function run(config: ForwardWorkerConfig): Promise<void> {
     key: config.key,
     podUid: config.podUid,
     remotePort: config.remotePort,
+    transport: config.transport,
     workerPid: process.pid,
     controlPort: 0,
     state: 'starting',
   };
   let child: ChildProcess | undefined;
+  let dataServer: Server | undefined;
+  const validationAbort = new AbortController();
+  const connections = new Set<Socket>();
+  const execChildren = new Set<ChildProcessWithoutNullStreams>();
+  const connectionTasks = new Set<Promise<void>>();
+  const terminations = new WeakMap<ChildProcess, Promise<void>>();
   let stopping = false;
   let shutdownPromise: Promise<void> | undefined;
   // Shutdown may run while listen/persist is pending, before this timer is assigned.
   // eslint-disable-next-line prefer-const
   let startupTimer: NodeJS.Timeout | undefined;
   let persistQueue = Promise.resolve();
+  let loggedBytes = 0;
+  const maxLogBytes = 64 * 1024;
+  const logTransport = (chunk: Buffer) => {
+    if (loggedBytes < maxLogBytes) {
+      const remaining = maxLogBytes - loggedBytes;
+      process.stdout.write(chunk.subarray(0, remaining));
+      loggedBytes += Math.min(chunk.length, remaining);
+      if (loggedBytes === maxLogBytes) {
+        process.stdout.write('\nForward log limit reached; further transport output omitted.\n');
+      }
+    }
+  };
   const persist = () => {
     const snapshot = { ...status };
     persistQueue = persistQueue.then(() => writeForwardStatus(config.statusPath, snapshot));
@@ -114,6 +137,36 @@ async function run(config: ForwardWorkerConfig): Promise<void> {
     });
   });
 
+  function terminate(owned: ChildProcess): Promise<void> {
+    const previous = terminations.get(owned);
+    if (previous) {
+      return previous;
+    }
+    const result = (async () => {
+      // EOF cancels the guest helper, rather than being mistaken for TCP FIN.
+      owned.stdin?.destroy();
+      owned.stdout?.destroy();
+      owned.stderr?.destroy();
+      if (owned.exitCode !== null || owned.signalCode !== null) {
+        return;
+      }
+      owned.kill('SIGTERM');
+      const deadline = Date.now() + 2000;
+      while (owned.exitCode === null && owned.signalCode === null && Date.now() < deadline) {
+        await delay(25);
+      }
+      if (owned.exitCode === null && owned.signalCode === null) {
+        owned.kill('SIGKILL');
+        await Promise.race([
+          new Promise<void>((resolvePromise) => owned.once('exit', () => resolvePromise())),
+          delay(2000),
+        ]);
+      }
+    })();
+    terminations.set(owned, result);
+    return result;
+  }
+
   function shutdown(state: 'failed' | 'stopped', error?: string): Promise<void> {
     if (shutdownPromise) {
       return shutdownPromise;
@@ -123,20 +176,16 @@ async function run(config: ForwardWorkerConfig): Promise<void> {
       clearTimeout(startupTimer);
     }
     shutdownPromise = (async () => {
-      if (child && child.exitCode === null && child.signalCode === null) {
-        child.kill('SIGTERM');
-        const deadline = Date.now() + 2000;
-        while (child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
-          await delay(25);
-        }
-        if (child.exitCode === null && child.signalCode === null) {
-          child.kill('SIGKILL');
-          await Promise.race([
-            new Promise<void>((resolvePromise) => child!.once('exit', () => resolvePromise())),
-            delay(2000),
-          ]);
-        }
+      validationAbort.abort();
+      dataServer?.close();
+      for (const socket of connections) {
+        socket.destroy();
       }
+      await Promise.all([
+        ...(child ? [terminate(child)] : []),
+        ...[...execChildren].map(terminate),
+      ]);
+      await Promise.all(connectionTasks);
       status.state = state;
       if (error) {
         status.error = error;
@@ -185,21 +234,177 @@ async function run(config: ForwardWorkerConfig): Promise<void> {
     const runner = createKubectlRunner({
       binary: config.binary,
       timeoutMs: config.startupTimeoutMs,
+      signal: validationAbort.signal,
     });
-    await assertCluster(runner, config.target);
-    const workload = await runner.json(
-      ['get', 'statefulset', config.target.name, '-o', 'json'],
-      config.target,
-    );
-    const pod = await runner.json<{ metadata?: { uid?: string } }>(
-      ['get', 'pod', `${config.target.name}-0`, '-o', 'json'],
-      config.target,
-    );
-    assertRunningPod(workload, pod, config.target);
-    if (pod.metadata?.uid !== config.podUid) {
-      throw new Error('The Kubernetes pod changed before the port-forward started; retry.');
-    }
+    const validatePod = async (client = runner) => {
+      await assertCluster(client, config.target);
+      const workload = await client.json(
+        ['get', 'statefulset', config.target.name, '-o', 'json'],
+        config.target,
+      );
+      const pod = await client.json<{ metadata?: { uid?: string } }>(
+        ['get', 'pod', `${config.target.name}-0`, '-o', 'json'],
+        config.target,
+      );
+      assertRunningPod(workload, pod, config.target);
+      if (pod.metadata?.uid !== config.podUid) {
+        throw new Error('The Kubernetes pod changed before forwarding; retry.');
+      }
+      return workload;
+    };
+    const workload = await validatePod();
     if (stopping) {
+      return;
+    }
+    if (config.transport === 'exec') {
+      dataServer = createServer({ allowHalfOpen: true, pauseOnConnect: true }, (socket) => {
+        if (stopping || connections.size >= 32) {
+          socket.destroy();
+          return;
+        }
+        connections.add(socket);
+        let owned: ChildProcessWithoutNullStreams | undefined;
+        let closed = false;
+        const connectionAbort = new AbortController();
+        const cancel = () => {
+          closed = true;
+          connectionAbort.abort();
+          socket.destroy();
+          if (owned) {
+            void terminate(owned);
+          }
+        };
+        socket.on('error', cancel);
+        const connectTimeoutMs = Math.min(config.startupTimeoutMs, 30_000);
+        const timer = setTimeout(cancel, connectTimeoutMs);
+        let drainTimer: NodeJS.Timeout | undefined;
+        socket.once('close', () => {
+          if (closed) {
+            return;
+          }
+          if (socket.readableEnded && socket.writableFinished && !socket.errored) {
+            // Both local FINs can precede delivery of the last exec frames.
+            // Let the guest drain them and acknowledge FIN by exiting normally.
+            drainTimer = setTimeout(cancel, connectTimeoutMs);
+          } else {
+            cancel();
+          }
+        });
+        const connectionRunner = createKubectlRunner({
+          binary: config.binary,
+          timeoutMs: connectTimeoutMs,
+          signal: AbortSignal.any([validationAbort.signal, connectionAbort.signal]),
+        });
+        const validateConnection = async () => {
+          try {
+            await validatePod(connectionRunner);
+          } catch (error) {
+            if (!stopping && !closed) {
+              void shutdown(
+                'failed',
+                error instanceof Error ? error.message : 'Pod validation failed.',
+              );
+            }
+            throw error;
+          }
+          if (stopping || closed) {
+            throw new Error('Exec forward was canceled.');
+          }
+        };
+        const task = (async () => {
+          try {
+            await validateConnection();
+            owned = spawn(
+              config.binary,
+              buildKubectlArgs(config.target, [
+                'exec',
+                '-i',
+                `pod/${config.target.name}-0`,
+                '-c',
+                CONTAINER_NAME,
+                '--',
+                'sudo',
+                '-n',
+                '-u',
+                BOX_USER,
+                '-H',
+                '--',
+                '/usr/bin/python3',
+                '-I',
+                '-u',
+                '-c',
+                EXEC_TUNNEL_SCRIPT,
+                String(config.remotePort),
+                String(connectTimeoutMs / 1000),
+              ]),
+              {
+                stdio: ['pipe', 'pipe', 'pipe'],
+                env: kubectlEnv(config.target),
+                windowsHide: true,
+              },
+            );
+            execChildren.add(owned);
+            owned.on('error', cancel);
+            owned.stdin.on('error', cancel);
+            owned.stderr.on('error', cancel);
+            owned.stderr.on('data', logTransport);
+            await bridgeExecSocket(
+              socket,
+              owned,
+              async () => {
+                // The helper has connected inside the guest. Recheck before any
+                // client bytes cross the name-based exec replacement window.
+                await validateConnection();
+                clearTimeout(timer);
+              },
+              connectTimeoutMs,
+            );
+          } catch (error) {
+            if (!closed && !stopping) {
+              logTransport(
+                Buffer.from(
+                  `Exec forward: ${error instanceof Error ? error.message : 'connection failed'}\n`,
+                ),
+              );
+            }
+          } finally {
+            clearTimeout(timer);
+            if (drainTimer) {
+              clearTimeout(drainTimer);
+            }
+            cancel();
+            if (owned) {
+              await terminate(owned);
+              execChildren.delete(owned);
+            }
+            connections.delete(socket);
+          }
+        })();
+        connectionTasks.add(task);
+        void task.finally(() => connectionTasks.delete(task));
+      });
+      await new Promise<void>((resolvePromise, reject) => {
+        dataServer!.once('error', reject);
+        dataServer!.listen(0, '127.0.0.1', () => {
+          dataServer!.off('error', reject);
+          resolvePromise();
+        });
+      });
+      dataServer.on('error', (error) => void shutdown('failed', error.message));
+      if (stopping) {
+        dataServer.close();
+        return;
+      }
+      const address = dataServer.address();
+      if (!address || typeof address === 'string') {
+        throw new Error('Exec forward did not bind loopback.');
+      }
+      status.localPort = address.port;
+      status.state = 'ready';
+      if (startupTimer) {
+        clearTimeout(startupTimer);
+      }
+      await persist();
       return;
     }
     child = spawn(
@@ -226,19 +431,10 @@ async function run(config: ForwardWorkerConfig): Promise<void> {
     });
     let output = '';
     let checkingReady = false;
-    let loggedBytes = 0;
-    const maxLogBytes = 64 * 1024;
     const onOutput = (chunk: Buffer) => {
       // kubectl logs every connection, including the relay's endless polling.
       // Keep diagnostics bounded over a forward that can run for days.
-      if (loggedBytes < maxLogBytes) {
-        const remaining = maxLogBytes - loggedBytes;
-        process.stdout.write(chunk.subarray(0, remaining));
-        loggedBytes += Math.min(chunk.length, remaining);
-        if (loggedBytes === maxLogBytes) {
-          process.stdout.write('\nForward log limit reached; further transport output omitted.\n');
-        }
-      }
+      logTransport(chunk);
       if (stopping || checkingReady || status.state === 'ready') {
         return;
       }
