@@ -139,7 +139,9 @@ export async function bridgeExecSocket(
   let upload: Promise<void> | undefined;
   let uploadError: unknown;
   const send = async () => {
-    for await (const chunk of socket) {
+    // Node 22's default iterator destroys this duplex socket at readable EOF.
+    // The response direction must remain open until the guest sends its FIN.
+    for await (const chunk of socket.iterator({ destroyOnReturn: false })) {
       const bytes = chunk as Buffer;
       for (let start = 0; start < bytes.length; start += FRAME_LIMIT) {
         await write(child.stdin, frame(bytes.subarray(start, start + FRAME_LIMIT)), writeTimeoutMs);

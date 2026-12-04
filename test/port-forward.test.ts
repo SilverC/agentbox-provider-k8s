@@ -390,7 +390,9 @@ test('exec forwarding streams concurrent binary data and drains responses after 
   ];
   const responses = await Promise.all(payloads.map((payload) => exchange(url, payload)));
   responses.forEach((response, index) => {
-    assert.deepEqual(response, Buffer.concat([greeting, payloads[index]!, trailer]));
+    const expected = Buffer.concat([greeting, payloads[index]!, trailer]);
+    assert.equal(response.length, expected.length, 'The complete response must survive client FIN');
+    assert.deepEqual(response, expected);
   });
   const events = await f.events();
   assert.equal(events.filter((event) => event.kind === 'spawn').length, 0);
@@ -444,11 +446,13 @@ test('exec forwarding preserves uploads after the guest half-closes its response
       resolve(Buffer.concat(chunks));
     });
   });
+  assert.equal(received.length, response.length);
   assert.deepEqual(received, response);
   await waitFor(
     async () => uploads,
     (values) => values.length === 1,
   );
+  assert.equal(uploads[0]!.length, payload.length, 'The complete upload must survive guest FIN');
   assert.deepEqual(uploads[0], payload);
 });
 

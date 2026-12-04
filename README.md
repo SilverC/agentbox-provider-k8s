@@ -12,8 +12,10 @@ volume claim, and one headless Service. The local CLI uses your kubeconfig and
 [native-account wiring repair](docs/auth.md#sdk-account-module-wiring), and runtime
 assets from AgentBox CLI **0.34.0**. No npm package or prebuilt image is published
 by this repository yet. Build the plugin and runtime below. Infrastructure and
-synthetic credential-transfer tests run on an ephemeral kind cluster. Kata/AKS
-execution, live account login and hosted connectors still require acceptance
+synthetic credential-transfer tests run on an ephemeral kind cluster. A
+[DigitalOcean K3s/Kata run](https://github.com/SilverC/agentbox-provider-k8s/pull/4)
+passed native installation, lifecycle, exec forwarding, and developer isolation.
+AKS execution, live account login and hosted connectors still require acceptance
 testing.
 
 ## Quick start
