@@ -22,6 +22,8 @@ allowlist. It does not install or execute the downloaded npm package.
   shims on PATH. Git itself remains at `/usr/bin/git`.
 - Bash, Node.js, npm, curl, CA certificates, git/git-lfs, tar, rsync, tmux,
   Python, bubblewrap, and tini. No desktop or Docker daemon is installed.
+- Python is also used by [exec forwarding](../README.md#forwarding-with-kata)
+  to reach services inside a Kata guest without native CRI port forwarding.
 - `tini` reaps child processes. The entrypoint initializes storage, then runs
   the default idle command as vscode. `/run/agentbox-k8s-ready` is written only
   after initialization and, on later boots, control-runtime recovery.

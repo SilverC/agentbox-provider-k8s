@@ -15,7 +15,9 @@ The provider already accepts `--runtime-class NAME` and writes that name to
 With a working Kata runtime, each box's Pod runs inside a separate lightweight
 VM with its own guest kernel. Its init and main containers belong to that Pod
 sandbox. Execution still uses Kubernetes exec and local port forwarding; no SSH
-server or Docker daemon is needed in the box.
+server or Docker daemon is needed in the box. Configure `--forward-transport exec`
+for the bridge and previews; [Kata forwarding](../README.md#forwarding-with-kata)
+explains the guest-networking boundary and runtime requirements.
 
 For AKS, start with the generally available `kata-vm-isolation` RuntimeClass.
 Microsoft also documents `kata-vm-isolation-v2` as a separate preview; this guide
@@ -96,7 +98,8 @@ agentbox-k8s configure \
   --context YOUR_CONTEXT \
   --namespace agentbox-alice \
   --image YOUR_REGISTRY/agentbox-k8s-runtime:0.1.0 \
-  --runtime-class kata-vm-isolation
+  --runtime-class kata-vm-isolation \
+  --forward-transport exec
 agentbox doctor
 ```
 
@@ -188,7 +191,8 @@ No public ingress or LoadBalancer is created.
 The default runtime uses a root container identity to initialize the PVC and
 enter the normal vscode user through sudo. It is not compatible with a policy
 that forbids root containers as written. If you select `--runtime-class NAME`,
-that existing class must support the image, writable PVCs, exec and forwarding.
+that existing class must support the image, writable PVCs, and exec. The selected
+forwarding transport must also pass the bridge and preview checks.
 Omitting the RuntimeClass uses the cluster's default runtime. Kata's Pod VM
 isolation depends on the operator's installed runtime and policies above.
 

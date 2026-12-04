@@ -23,6 +23,8 @@ export interface BoxIdentity extends KubeTarget {
   instanceId: string;
 }
 
+export type ForwardTransport = 'kubectl' | 'exec';
+
 export interface ProviderConfig {
   context?: string;
   namespace?: string;
@@ -30,6 +32,7 @@ export interface ProviderConfig {
   image?: string;
   storageClass?: string;
   runtimeClass?: string;
+  forwardTransport?: ForwardTransport;
   serviceAccount?: string;
   imagePullSecret?: string;
   cpu?: number;
@@ -69,8 +72,8 @@ export interface KubectlRunner {
   json<T>(args: string[], target?: KubeTarget, options?: CommandOptions): Promise<T>;
 }
 export interface ForwardManager {
-  ensure(target: BoxIdentity, remotePort: number): Promise<string>;
-  refresh(target: BoxIdentity, remotePort: number): Promise<string>;
+  ensure(target: BoxIdentity, remotePort: number, transport?: ForwardTransport): Promise<string>;
+  refresh(target: BoxIdentity, remotePort: number, transport?: ForwardTransport): Promise<string>;
   stop(target: BoxIdentity): Promise<void>;
 }
 /** Existing boxes pass their saved target so current-context changes do not affect operations. */

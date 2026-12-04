@@ -123,6 +123,11 @@ test(
       stateDir: join(temporary, 'forwards'),
       startupTimeoutMs: 30_000,
     });
+    const execForwards = createForwardManager({
+      runner,
+      stateDir: join(temporary, 'exec-forwards'),
+      startupTimeoutMs: 30_000,
+    });
     const backend = createKubernetesBackend({
       runner,
       resolveConfig: async () => config,
@@ -304,6 +309,54 @@ test(
           401,
         );
       });
+
+      await t.test(
+        'opt-in exec forwarding reaches guest loopback with authentication and binary responses',
+        async () => {
+          const execBackend = createKubernetesBackend({
+            runner,
+            resolveConfig: async () => ({ ...config, forwardTransport: 'exec' }),
+            forwards: execForwards,
+          });
+          const { url: bridgeUrl } = await execBackend.previewUrl(first, 8788);
+          assert.equal(new URL(bridgeUrl).hostname, '127.0.0.1');
+          assert.equal(
+            (await fetch(`${bridgeUrl}/bridge/healthz`, { signal: AbortSignal.timeout(5000) }))
+              .status,
+            401,
+          );
+          const authenticated = await fetch(`${bridgeUrl}/bridge/healthz`, {
+            headers: { Authorization: `Bearer ${bridgeToken}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          assert.equal(authenticated.status, 200);
+          assert.equal(((await authenticated.json()) as { ok: boolean }).ok, true);
+          const previewPort = 18987;
+          await exec(
+            first,
+            `nohup python3 -m http.server ${previewPort} --bind 127.0.0.1 --directory /workspace >/tmp/exec-preview.log 2>&1 </dev/null &`,
+          );
+          await eventually(
+            () => backend.exec(first, `curl -fsS http://127.0.0.1:${previewPort}/ >/dev/null`),
+            (result) => result.exitCode === 0,
+            15_000,
+          );
+          const { url } = await execBackend.previewUrl(first, previewPort);
+          assert.equal(new URL(url).hostname, '127.0.0.1');
+          await Promise.all(
+            Array.from({ length: 3 }, async () => {
+              const response = await fetch(
+                `${url}/${encodeURIComponent("binary file ' quote.bin")}`,
+                {
+                  signal: AbortSignal.timeout(15_000),
+                },
+              );
+              assert.equal(response.status, 200);
+              assert.deepEqual(Buffer.from(await response.arrayBuffer()), binary);
+            }),
+          );
+        },
+      );
 
       let generatedEnvIdentity = '';
       await t.test(
@@ -593,6 +646,23 @@ test(
               [developers[1]!, developers[0]!],
             ] as const) {
               const victimNamespace = victim.config.namespace;
+              const forbiddenForward = {
+                ...victim.identity,
+                context: attacker.config.context,
+                kubeconfig: attacker.config.kubeconfig,
+              };
+              try {
+                await assert.rejects(
+                  execForwards.ensure(forbiddenForward, 8788, 'exec'),
+                  (error: unknown) =>
+                    error instanceof Error &&
+                    error.message.includes('(Forbidden)') &&
+                    error.message.includes(attacker.username) &&
+                    error.message.includes(victimNamespace),
+                );
+              } finally {
+                await execForwards.stop(forbiddenForward);
+              }
               const probes = [
                 {
                   args: [
@@ -1093,10 +1163,12 @@ test(
         }
       }
       for (const identity of identities) {
-        try {
-          await forwards.stop(identity);
-        } catch (error) {
-          t.diagnostic(`Forward cleanup: ${String(error)}`);
+        for (const manager of [forwards, execForwards]) {
+          try {
+            await manager.stop(identity);
+          } catch (error) {
+            t.diagnostic(`Forward cleanup: ${String(error)}`);
+          }
         }
       }
       if (namespaceCreated) {

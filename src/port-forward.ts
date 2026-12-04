@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertCluster, assertRunningPod } from './identity.js';
 import { createKubectlRunner } from './kubectl.js';
-import type { BoxIdentity, ForwardManager, KubectlRunner } from './types.js';
+import type { BoxIdentity, ForwardManager, ForwardTransport, KubectlRunner } from './types.js';
 
 export interface ForwardManagerOptions {
   runner?: KubectlRunner;
@@ -28,6 +28,8 @@ export interface ForwardPointer {
   key: string;
   podUid: string;
   remotePort: number;
+  /** Absent in older workers, whose transport is always kubectl port-forward. */
+  transport?: ForwardTransport;
   createdAt: number;
 }
 
@@ -37,6 +39,7 @@ export interface ForwardWorkerStatus {
   key: string;
   podUid: string;
   remotePort: number;
+  transport?: ForwardTransport;
   controlPort: number;
   /** Diagnostic only. Persisted PIDs are NEVER used to signal processes. */
   workerPid: number;
@@ -46,6 +49,7 @@ export interface ForwardWorkerStatus {
 }
 
 export interface ForwardWorkerConfig extends ForwardPointer {
+  transport: ForwardTransport;
   target: BoxIdentity;
   binary: string;
   statusPath: string;
@@ -257,7 +261,8 @@ export async function requestForwardWorker(
           value?.workerId === pointer.workerId &&
           value.key === pointer.key &&
           value.podUid === pointer.podUid &&
-          value.remotePort === pointer.remotePort
+          value.remotePort === pointer.remotePort &&
+          (value.transport ?? 'kubectl') === (pointer.transport ?? 'kubectl')
         ) {
           finish(value);
         } else {
@@ -293,6 +298,9 @@ function validPointer(
     UUID.test(value.workerId) &&
     value.key === key &&
     value.remotePort === remotePort &&
+    (value.transport === undefined ||
+      value.transport === 'kubectl' ||
+      value.transport === 'exec') &&
     typeof value.podUid === 'string' &&
     typeof value.token === 'string' &&
     /^[a-f0-9]{64}$/.test(value.token)
@@ -409,9 +417,13 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
     target: BoxIdentity,
     remotePort: number,
     replace: boolean,
+    transport: ForwardTransport,
   ): Promise<string> {
     if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
       throw new Error('Remote port must be an integer from 1 to 65535.');
+    }
+    if (transport !== 'kubectl' && transport !== 'exec') {
+      throw new Error('Forward transport must be kubectl or exec.');
     }
     const key = forwardTargetKey(target);
     const boxDir = join(root, key);
@@ -420,7 +432,11 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
       const pointerFile = join(boxDir, `port-${remotePort}.json`);
       const previous = await readJson<ForwardPointer>(pointerFile);
       if (validPointer(previous, key, remotePort)) {
-        if (!replace && previous.podUid === podUid) {
+        if (
+          !replace &&
+          previous.podUid === podUid &&
+          (previous.transport ?? 'kubectl') === transport
+        ) {
           const status = await ownedStatus(boxDir, previous);
           if (status?.state === 'ready' && status.localPort && (await listens(status.localPort))) {
             return `http://127.0.0.1:${status.localPort}`;
@@ -443,6 +459,7 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
         key,
         podUid,
         remotePort,
+        transport,
         createdAt: Date.now(),
       };
       const { workerDir, statusPath, logPath } = paths(boxDir, pointer);
@@ -463,6 +480,7 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
         child.stdin?.on('error', () => {});
         const config: ForwardWorkerConfig = {
           ...pointer,
+          transport,
           target,
           binary: runner.binary,
           statusPath,
@@ -495,8 +513,10 @@ export function createForwardManager(options: ForwardManagerOptions = {}): Forwa
   }
 
   return {
-    ensure: (target, remotePort) => forward(target, remotePort, false),
-    refresh: (target, remotePort) => forward(target, remotePort, true),
+    ensure: (target, remotePort, transport = 'kubectl') =>
+      forward(target, remotePort, false, transport),
+    refresh: (target, remotePort, transport = 'kubectl') =>
+      forward(target, remotePort, true, transport),
     async stop(target) {
       const key = forwardTargetKey(target);
       const boxDir = join(root, key);

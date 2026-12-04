@@ -145,7 +145,7 @@ test('configuration persists without credentials and environment overrides are v
   t.after(() => rm(dir, { recursive: true, force: true }));
   const env = { AGENTBOX_K8S_CONFIG: join(dir, 'settings.json') };
   await saveProviderConfig(
-    { context: 'saved', namespace: 'dev', image: 'runtime:v1', cpu: 2 },
+    { context: 'saved', namespace: 'dev', image: 'runtime:v1', cpu: 2, forwardTransport: 'exec' },
     env,
   );
   assert.equal((await stat(env.AGENTBOX_K8S_CONFIG)).mode & 0o777, 0o600);
@@ -157,6 +157,15 @@ test('configuration persists without credentials and environment overrides are v
   assert.equal(overridden.context, 'saved');
   assert.equal(overridden.cpu, 3.5);
   assert.equal(overridden.namespace, 'dev-b');
+  assert.equal(overridden.forwardTransport, 'exec');
+  assert.equal(
+    readProviderConfig({ ...env, AGENTBOX_K8S_FORWARD_TRANSPORT: 'kubectl' }).forwardTransport,
+    'kubectl',
+  );
+  assert.throws(
+    () => readProviderConfig({ ...env, AGENTBOX_K8S_FORWARD_TRANSPORT: 'automatic' }),
+    /forwardTransport/,
+  );
   assert.throws(() => readProviderConfig({ ...env, AGENTBOX_K8S_CPU: 'NaN' }), /positive number/);
   assert.throws(
     () => readProviderConfig({ ...env, AGENTBOX_K8S_NAMESPACE: 'dev/other' }),
@@ -202,7 +211,7 @@ test('config resolver pins the selected context, namespace and API server', asyn
   assert.deepEqual(calls[0]?.env, { KUBECONFIG: '/tmp/kubeconfig' });
 });
 
-async function fixture(t: { after(fn: () => Promise<void>): void }) {
+async function fixture(t: { after(fn: () => Promise<void>): void }, signal?: AbortSignal) {
   const dir = await mkdtemp(join(tmpdir(), 'agentbox-kubectl-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const binary = join(dir, 'kubectl-fixture.mjs');
@@ -229,7 +238,10 @@ const mode=args.find(x=>x.startsWith('mode:'))?.slice(5);
 if(mode==='echo') process.stdin.pipe(process.stdout);
 else if(mode==='fail') {process.stderr.write('remote command failed');process.exitCode=23;}
 else if(mode==='flood') process.stdout.write('x'.repeat(8192));
-else if(mode==='wait') setInterval(()=>{},1000);
+else if(mode==='wait') {
+  if(args[1]) writeFileSync(args[1], String(process.pid));
+  setInterval(()=>{},1000);
+}
 else if(mode==='inherited-pipes') {
   process.stdout.write('partial download');
   spawn(process.execPath, ['-e', ${JSON.stringify(helper)}, ...args.slice(1, 4)], {
@@ -242,7 +254,7 @@ else process.stdout.write(JSON.stringify({args,kubeconfig:process.env.KUBECONFIG
 `,
   );
   await chmod(binary, 0o755);
-  return { dir, runner: createKubectlRunner({ binary, timeoutMs: 2000 }) };
+  return { dir, runner: createKubectlRunner({ binary, timeoutMs: 2000, signal }) };
 }
 
 test('kubectl uses argument arrays and the saved kubeconfig without shell interpolation', async (t) => {
@@ -300,6 +312,37 @@ test('kubectl preserves nonzero results, distinguishes missing executable and en
     createKubectlRunner({ binary: join(dir, 'absent') }).run(['version']),
     /Cannot find kubectl/,
   );
+});
+
+test('kubectl abort cancels its owned child and rejects later calls before spawning', async (t) => {
+  const controller = new AbortController();
+  const { runner, dir } = await fixture(t, controller.signal);
+  const pidPath = join(dir, 'running-pid');
+  const operation = runner.run(['mode:wait', pidPath], undefined, { timeoutMs: 5000 });
+  const aborted = assert.rejects(operation, { name: 'AbortError' });
+  let pid: number | undefined;
+  try {
+    for (let attempt = 0; attempt < 100 && pid === undefined; attempt++) {
+      try {
+        pid = Number(await readFile(pidPath, 'utf8'));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw error;
+        }
+        await delay(20);
+      }
+    }
+    assert.ok(pid && Number.isSafeInteger(pid), 'The owned validation child started');
+    controller.abort();
+    await aborted;
+    assert.throws(() => process.kill(pid!, 0), { code: 'ESRCH' });
+    const laterPid = join(dir, 'must-not-spawn');
+    await assert.rejects(runner.run(['mode:wait', laterPid]), { name: 'AbortError' });
+    await assert.rejects(stat(laterPid), { code: 'ENOENT' });
+  } finally {
+    controller.abort();
+    await aborted;
+  }
 });
 
 test('kubectl timeouts cancel inherited pipes and streamed transfers', async (t) => {

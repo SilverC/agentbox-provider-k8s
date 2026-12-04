@@ -12,8 +12,10 @@ volume claim, and one headless Service. The local CLI uses your kubeconfig and
 [native-account wiring repair](docs/auth.md#sdk-account-module-wiring), and runtime
 assets from AgentBox CLI **0.34.0**. No npm package or prebuilt image is published
 by this repository yet. Build the plugin and runtime below. Infrastructure and
-synthetic credential-transfer tests run on an ephemeral kind cluster. Kata/AKS
-execution, live account login and hosted connectors still require acceptance
+synthetic credential-transfer tests run on an ephemeral kind cluster. A
+[DigitalOcean K3s/Kata run](https://github.com/SilverC/agentbox-provider-k8s/pull/4)
+passed native installation, lifecycle, exec forwarding, and developer isolation.
+AKS execution, live account login and hosted connectors still require acceptance
 testing.
 
 ## Quick start
@@ -44,7 +46,8 @@ node dist/cli.js configure \
   --context YOUR_CONTEXT \
   --namespace agentbox-alice \
   --image REGISTRY/agentbox-k8s-runtime:0.1.0 \
-  --runtime-class kata-vm-isolation
+  --runtime-class kata-vm-isolation \
+  --forward-transport exec
 
 agentbox doctor
 ```
@@ -179,6 +182,7 @@ global context change cannot silently redirect operations.
 | `AGENTBOX_K8S_STORAGE_CLASS`                                           | StorageClass; omitted means cluster default          |
 | `AGENTBOX_K8S_CPU`, `AGENTBOX_K8S_MEMORY_GIB`, `AGENTBOX_K8S_DISK_GIB` | New-box defaults: 2 CPU, 4 GiB memory, 20 GiB disk   |
 | `AGENTBOX_K8S_RUNTIME_CLASS`                                           | Existing RuntimeClass name                           |
+| `AGENTBOX_K8S_FORWARD_TRANSPORT`                                       | `kubectl` (default) or `exec` for guest networking   |
 | `AGENTBOX_K8S_SERVICE_ACCOUNT`                                         | Existing Pod service account; token automount is off |
 | `AGENTBOX_K8S_IMAGE_PULL_SECRET`                                       | Existing namespace image-pull secret                 |
 | `AGENTBOX_K8S_KUBECTL`                                                 | kubectl executable                                   |
@@ -190,6 +194,23 @@ For AKS, reuse a working `kubectl` context with `kubelogin` on PATH. Azure CLI
 authentication can use the developer's existing `az login`; this plugin does
 not create an AKS cluster or require an Azure management SDK. Detailed steps:
 [docs/aks.md](docs/aks.md).
+
+### Forwarding with Kata
+
+Use `--forward-transport exec` with Kata. Ordinary `kubectl port-forward` connects
+inside the host-side network namespace, which cannot reach guest-local listeners
+with Kata's default networking. Kata documents only limited native forwarding
+support in its [upstream issue](https://github.com/kata-containers/kata-containers/issues/1693).
+
+Exec forwarding keeps the local URL on `127.0.0.1`. Each TCP connection runs an
+unprivileged Python relay in the selected box through `kubectl exec`, including
+for services bound only to guest localhost. It uses the existing developer
+kubeconfig and exec permissions. Python is already included in the runtime
+image; custom images must retain it. The worker validates box and Pod identity,
+authenticates its control requests, and cleans up its owned connections on stop.
+
+The default remains `kubectl`; transport selection is explicit. This setting
+does not publish a Service, open a public port, or change cluster network policy.
 
 ## Development and verification
 

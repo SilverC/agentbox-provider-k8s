@@ -712,7 +712,8 @@ export function createKubernetesBackend({
         throw new Error(`Invalid preview port: ${port}`);
       }
       const { identity } = await runningBox(handle);
-      return { url: await forwards.ensure(identity, port) };
+      const config = await resolveConfig(identity);
+      return { url: await forwards.ensure(identity, port, config.forwardTransport) };
     },
 
     async refreshPreviewUrl(handle: CloudHandle, port: number) {
@@ -720,7 +721,8 @@ export function createKubernetesBackend({
         throw new Error(`Invalid preview port: ${port}`);
       }
       const { identity } = await runningBox(handle);
-      return { url: await forwards.refresh(identity, port) };
+      const config = await resolveConfig(identity);
+      return { url: await forwards.refresh(identity, port, config.forwardTransport) };
     },
 
     resolveRunningBox: runningBox,

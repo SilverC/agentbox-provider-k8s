@@ -12,6 +12,7 @@ const ENV_KEYS = {
   image: 'IMAGE',
   storageClass: 'STORAGE_CLASS',
   runtimeClass: 'RUNTIME_CLASS',
+  forwardTransport: 'FORWARD_TRANSPORT',
   serviceAccount: 'SERVICE_ACCOUNT',
   imagePullSecret: 'IMAGE_PULL_SECRET',
   cpu: 'CPU',
@@ -78,6 +79,13 @@ function parseConfig(data: unknown): ProviderConfig {
   }
   if (obj.diskGiB !== undefined && !Number.isInteger(obj.diskGiB)) {
     throw new Error('diskGiB must be a whole number');
+  }
+  if (
+    obj.forwardTransport !== undefined &&
+    obj.forwardTransport !== 'kubectl' &&
+    obj.forwardTransport !== 'exec'
+  ) {
+    throw new Error('forwardTransport must be kubectl or exec');
   }
   if (obj.image !== undefined && /\s/.test(String(obj.image))) {
     throw new Error('image cannot contain whitespace');
@@ -178,6 +186,7 @@ export async function resolveConfig(
     server,
     kubeconfig,
     kubectl,
+    forwardTransport: config.forwardTransport ?? 'kubectl',
     image: config.image ?? '',
     cpu: config.cpu ?? 2,
     memoryGiB: config.memoryGiB ?? 4,
