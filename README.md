@@ -175,6 +175,27 @@ checkout, use `node dist/cli.js configure`. It stores configuration at
 its original context, namespace, kubeconfig paths, and API endpoint so a later
 global context change cannot silently redirect operations.
 
+Use repeated `--pod-annotation KEY=VALUE` flags when your cluster requires Pod
+metadata, for example to select an administrator-provided Multus primary network:
+
+```sh
+agentbox-k8s configure \
+  --pod-annotation v1.multus-cni.io/default-network=agentbox-kata-primary \
+  --pod-annotation example.com/purpose=development
+```
+
+These flags replace the saved `podAnnotations` map; omitting them preserves it.
+For a repeated key, the last value wins. Values may be empty or contain `=`.
+Set `"podAnnotations": {}` in the configuration file to clear the map. Keys must
+be valid Kubernetes annotation names, values must be strings, and their combined
+UTF-8 size, including keys, must not exceed 256 KiB. There is no environment
+variable for this setting.
+
+Annotations apply only to the Pod template of newly created boxes. They do not
+replace provider-managed labels or annotate the Service, PVC, or StatefulSet
+itself. The network and its admission policy must already exist; configuring an
+annotation does not install cluster components or change an existing box.
+
 | Environment variable                                                   | Setting                                              |
 | ---------------------------------------------------------------------- | ---------------------------------------------------- |
 | `AGENTBOX_K8S_CONTEXT`, `AGENTBOX_K8S_NAMESPACE`                       | Cluster context and existing namespace               |

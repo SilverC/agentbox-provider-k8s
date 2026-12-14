@@ -185,7 +185,10 @@ export function buildManifests(
         replicas: 1,
         selector: { matchLabels: { ...labels } },
         template: {
-          metadata: { labels: { ...labels } },
+          metadata: {
+            labels: { ...labels },
+            ...(config.podAnnotations ? { annotations: { ...config.podAnnotations } } : {}),
+          },
           spec: {
             automountServiceAccountToken: false,
             terminationGracePeriodSeconds: 30,
