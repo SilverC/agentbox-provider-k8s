@@ -111,6 +111,7 @@ test(
       memoryGiB: 1,
       diskGiB: 1,
       startupTimeoutMs: 240_000,
+      podAnnotations: { 'example.com/network-profile': 'kind-pilot' },
     });
     // This suite is deliberately confined to a local ephemeral kind cluster.
     assert.ok(config.context.startsWith('kind-'), 'Integration tests require a kind context');
@@ -216,6 +217,14 @@ test(
       const identity = decodeIdentity(first.sandboxId);
       identities.push(identity);
       const names = resourceNames(identity);
+
+      await t.test('configured Pod annotations reach the Kubernetes Pod', async () => {
+        const pod = await runner.json<{ metadata: { annotations?: Record<string, string> } }>(
+          ['get', 'pod', names.pod, '-o', 'json'],
+          identity,
+        );
+        assert.equal(pod.metadata.annotations?.['example.com/network-profile'], 'kind-pilot');
+      });
 
       await t.test('runtime supports both execution users and persistent npm prefix', async () => {
         assert.equal(await exec(first, 'id -un'), 'vscode');

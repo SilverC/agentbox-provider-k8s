@@ -29,9 +29,40 @@ const NUMBER_KEYS = new Set([
   'startupTimeoutMs',
   'commandTimeoutMs',
 ]);
-const ALLOWED_KEYS = new Set([...Object.keys(ENV_KEYS), 'kubeconfig']);
+const ALLOWED_KEYS = new Set([...Object.keys(ENV_KEYS), 'kubeconfig', 'podAnnotations']);
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DNS_SUBDOMAIN = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+const ANNOTATION_NAME = /^[a-z0-9](?:[a-z0-9_.-]{0,61}[a-z0-9])?$/i;
+const ANNOTATION_PREFIX =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/i;
+
+function parsePodAnnotations(data: unknown): Record<string, string> {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('podAnnotations must be an object of string values');
+  }
+  const annotations: Record<string, string> = {};
+  let bytes = 0;
+  for (const [key, value] of Object.entries(data)) {
+    const parts = key.split('/');
+    if (
+      parts.length > 2 ||
+      /[\r\n]/.test(key) ||
+      !ANNOTATION_NAME.test(parts.at(-1)!) ||
+      (parts.length === 2 && (parts[0]!.length > 253 || !ANNOTATION_PREFIX.test(parts[0]!)))
+    ) {
+      throw new Error(`Invalid Kubernetes pod annotation key: ${JSON.stringify(key)}`);
+    }
+    if (typeof value !== 'string') {
+      throw new Error(`podAnnotations value for ${JSON.stringify(key)} must be a string`);
+    }
+    bytes += Buffer.byteLength(key) + Buffer.byteLength(value);
+    annotations[key] = value;
+  }
+  if (bytes > 256 * 1024) {
+    throw new Error('podAnnotations keys and values must total at most 256 KiB');
+  }
+  return annotations;
+}
 
 export function configPath(env: NodeJS.ProcessEnv = process.env): string {
   return resolve(
@@ -43,7 +74,7 @@ function parseConfig(data: unknown): ProviderConfig {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('Kubernetes provider config must be a JSON object');
   }
-  const obj = data as Record<string, unknown>;
+  const obj = { ...(data as Record<string, unknown>) };
   for (const [key, value] of Object.entries(obj)) {
     if (!ALLOWED_KEYS.has(key)) {
       throw new Error(`Unknown Kubernetes provider setting: ${key}`);
@@ -51,7 +82,9 @@ function parseConfig(data: unknown): ProviderConfig {
     if (value === undefined) {
       continue;
     }
-    if (NUMBER_KEYS.has(key)) {
+    if (key === 'podAnnotations') {
+      obj[key] = parsePodAnnotations(value);
+    } else if (NUMBER_KEYS.has(key)) {
       if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
         throw new Error(`${key} must be a positive number`);
       }

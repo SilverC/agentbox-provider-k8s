@@ -21,6 +21,7 @@ Configure options:
   --forward-transport <mode> kubectl (default), or exec for Kata guest ports
   --service-account <name>   Optional workload service account
   --image-pull-secret <name> Namespace image-pull Secret for a private registry
+  --pod-annotation <key=value> Pod annotation for new boxes (repeatable)
   --cpu <cores>             Default CPU request/limit (2)
   --memory <GiB>            Default memory request/limit (4)
   --disk <GiB>              Per-box persistent disk (20)
@@ -47,6 +48,7 @@ async function main(): Promise<void> {
       'forward-transport': { type: 'string' },
       'service-account': { type: 'string' },
       'image-pull-secret': { type: 'string' },
+      'pod-annotation': { type: 'string', multiple: true },
       cpu: { type: 'string' },
       memory: { type: 'string' },
       disk: { type: 'string' },
@@ -80,7 +82,7 @@ async function main(): Promise<void> {
       'startup-timeout': 'startupTimeoutMs',
       kubectl: 'kubectl',
     };
-    const update: Record<string, string | number> = {};
+    const update: Record<string, string | number | Record<string, string>> = {};
     for (const [flag, key] of Object.entries(mapping)) {
       const value = v[flag as keyof typeof v];
       if (typeof value === 'string') {
@@ -88,6 +90,17 @@ async function main(): Promise<void> {
           ? Number(value)
           : value;
       }
+    }
+    if (v['pod-annotation']) {
+      update.podAnnotations = Object.fromEntries(
+        v['pod-annotation'].map((annotation) => {
+          const separator = annotation.indexOf('=');
+          if (separator < 1) {
+            throw new Error('--pod-annotation must be KEY=VALUE');
+          }
+          return [annotation.slice(0, separator), annotation.slice(separator + 1)];
+        }),
+      );
     }
     const config = await configureProvider(update as ProviderConfig);
     console.log(`Saved ${config.context} / ${config.namespace} to ${configPath()}`);

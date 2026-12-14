@@ -35,6 +35,7 @@ export interface ProviderConfig {
   forwardTransport?: ForwardTransport;
   serviceAccount?: string;
   imagePullSecret?: string;
+  podAnnotations?: Record<string, string>;
   cpu?: number;
   memoryGiB?: number;
   diskGiB?: number;

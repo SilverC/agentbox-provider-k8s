@@ -11,7 +11,7 @@ import type { BoxIdentity, ResolvedConfig } from '../src/types.js';
 
 // Shape of the Kubernetes API fields this contract test inspects.
 interface PodTemplate {
-  metadata: { labels: Record<string, string> };
+  metadata: { labels: Record<string, string>; annotations?: Record<string, string> };
   spec: {
     volumes: unknown;
     containers: [
@@ -77,6 +77,7 @@ test('home, workspace and the agent environment share an independent retained PV
   );
   assert.doesNotMatch(pod.initContainers[0].command.join(' '), /chown\s+-R|rm\s+-rf/);
   assert.deepEqual(template.metadata.labels, managedLabels(identity));
+  assert.equal(template.metadata.annotations, undefined);
   assert.deepEqual(statefulSet.spec?.selector, { matchLabels: managedLabels(identity) });
   assert.deepEqual(service.spec?.selector, managedLabels(identity));
   assert.equal(service.spec?.clusterIP, 'None');
@@ -93,7 +94,12 @@ test('readiness waits for initialized runtime but not AgentBox bootstrap, avoidi
   assert.equal(pod.containers[0].securityContext.privileged, undefined);
 });
 
-test('resource requests, storage class, image pull secret and runtime placement are explicit', () => {
+test('resource requests, storage class, image pull secret, runtime placement and Pod annotations are explicit', () => {
+  const annotations = {
+    'v1.multus-cni.io/default-network': 'agentbox-kata-primary',
+    'app.kubernetes.io/managed-by': 'annotation-only',
+    'agentbox.dev/display-name': 'Pod title',
+  };
   const { pvc, statefulSet, service } = buildManifests(
     identity,
     {
@@ -102,6 +108,7 @@ test('resource requests, storage class, image pull secret and runtime placement 
       runtimeClass: 'kata',
       imagePullSecret: 'registry-login',
       serviceAccount: 'agents',
+      podAnnotations: annotations,
     },
     {
       ...request,
@@ -110,7 +117,18 @@ test('resource requests, storage class, image pull secret and runtime placement 
       env: { SAFE_VALUE: 'a=b\nc' },
     },
   );
-  const pod = (statefulSet.spec?.template as PodTemplate).spec;
+  const template = statefulSet.spec?.template as PodTemplate;
+  const pod = template.spec;
+  assert.deepEqual(template.metadata.annotations, annotations);
+  assert.deepEqual(template.metadata.labels, managedLabels(identity));
+  for (const resource of [pvc, service, statefulSet]) {
+    assert.deepEqual(resource.metadata.annotations, { 'agentbox.dev/display-name': 'My Project' });
+  }
+  annotations['v1.multus-cni.io/default-network'] = 'changed';
+  assert.equal(
+    template.metadata.annotations?.['v1.multus-cni.io/default-network'],
+    'agentbox-kata-primary',
+  );
   assert.equal(pvc.spec?.storageClassName, 'managed-csi');
   assert.deepEqual(pvc.spec?.resources, { requests: { storage: '12Gi' } });
   assert.equal(pod.runtimeClassName, 'kata');
