@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createKubectlRunner, KubectlCommandError } from '../src/kubectl.js';
 import { renderExecCommand } from '../src/shell.js';
@@ -209,6 +210,121 @@ test('config resolver pins the selected context, namespace and API server', asyn
     'json',
   ]);
   assert.deepEqual(calls[0]?.env, { KUBECONFIG: '/tmp/kubeconfig' });
+});
+
+test('pod annotation configuration round-trips strings and enforces Kubernetes names and byte limits', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentbox-annotations-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = { AGENTBOX_K8S_CONFIG: join(dir, 'settings.json') };
+  const annotations = {
+    'v1.multus-cni.io/default-network': 'agentbox-kata-primary',
+    'Example.COM/Mixed_Case.Key': 'a=b\nsecond line',
+    ['a'.repeat(63)]: '',
+    [`${['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(61)].join('.')}/key`]: 'value',
+  };
+  await saveProviderConfig({ podAnnotations: annotations }, env);
+  assert.deepEqual(readProviderConfig(env).podAnnotations, annotations);
+
+  const invalid: Array<[unknown, RegExp]> = [
+    [null, /podAnnotations must be an object/],
+    [[], /podAnnotations must be an object/],
+    ['key=value', /podAnnotations must be an object/],
+    [{ key: 1 }, /must be a string/],
+    [{ key: null }, /must be a string/],
+    [{ '': 'value' }, /Invalid Kubernetes pod annotation key/],
+    [{ 'example.com/': 'value' }, /Invalid Kubernetes pod annotation key/],
+    [{ '/key': 'value' }, /Invalid Kubernetes pod annotation key/],
+    [{ 'example.com/key/extra': 'value' }, /Invalid Kubernetes pod annotation key/],
+    [{ 'example..com/key': 'value' }, /Invalid Kubernetes pod annotation key/],
+    [{ 'example.-com/key': 'value' }, /Invalid Kubernetes pod annotation key/],
+    [{ [`${'a'.repeat(254)}/key`]: 'value' }, /Invalid Kubernetes pod annotation key/],
+    [{ ['a'.repeat(64)]: 'value' }, /Invalid Kubernetes pod annotation key/],
+    [{ key_: 'value' }, /Invalid Kubernetes pod annotation key/],
+    [{ 'key\n': 'value' }, /Invalid Kubernetes pod annotation key/],
+  ];
+  for (const [podAnnotations, message] of invalid) {
+    await writeFile(env.AGENTBOX_K8S_CONFIG, JSON.stringify({ podAnnotations }));
+    assert.throws(() => readProviderConfig(env), message);
+  }
+
+  const atLimit = { a: 'é'.repeat((256 * 1024 - 2) / 2), b: '' };
+  await saveProviderConfig({ podAnnotations: atLimit }, env);
+  assert.deepEqual(readProviderConfig(env).podAnnotations, atLimit);
+  await assert.rejects(
+    saveProviderConfig({ podAnnotations: { ...atLimit, b: 'é' } }, env),
+    /at most 256 KiB/,
+  );
+  await saveProviderConfig({ podAnnotations: {} }, env);
+  assert.deepEqual(readProviderConfig(env).podAnnotations, {});
+});
+
+test('configure accepts repeated pod annotations, preserves literal values and replaces the saved map', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentbox-configure-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const binary = join(dir, 'kubectl-fixture.mjs');
+  await writeFile(
+    binary,
+    `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.slice(0, 3).join(' ') === 'config view --minify') {
+  console.log(JSON.stringify({
+    'current-context': 'dev',
+    contexts: [{ name: 'dev', context: { namespace: 'agents' } }],
+    clusters: [{ cluster: { server: 'https://cluster.example.test' } }],
+  }));
+} else if (args.includes('namespace') && args.includes('agents')) {
+  console.log('namespace/agents');
+} else {
+  process.stderr.write('unexpected kubectl arguments');
+  process.exitCode = 2;
+}
+`,
+    { mode: 0o755 },
+  );
+  const env = { ...process.env, AGENTBOX_K8S_CONFIG: join(dir, 'settings.json') };
+  const configure = (...args: string[]) =>
+    exec(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        fileURLToPath(new URL('../src/cli.ts', import.meta.url)),
+        'configure',
+        '--kubectl',
+        binary,
+        ...args,
+      ],
+      { env },
+    );
+  await configure(
+    '--pod-annotation',
+    'v1.multus-cni.io/default-network=agentbox-kata-primary',
+    '--pod-annotation',
+    'example.com/value=old',
+    '--pod-annotation',
+    'example.com/value=a=b',
+    '--pod-annotation',
+    'empty=',
+  );
+  const expected = {
+    'v1.multus-cni.io/default-network': 'agentbox-kata-primary',
+    'example.com/value': 'a=b',
+    empty: '',
+  };
+  assert.deepEqual(readProviderConfig(env).podAnnotations, expected);
+  await configure('--cpu', '1');
+  assert.deepEqual(readProviderConfig(env).podAnnotations, expected);
+  await configure('--pod-annotation', 'example.com/replacement=new');
+  assert.deepEqual(readProviderConfig(env).podAnnotations, { 'example.com/replacement': 'new' });
+  await assert.rejects(configure('--pod-annotation', 'missing-equals'), {
+    code: 1,
+    stderr: /--pod-annotation must be KEY=VALUE/,
+  });
+  await assert.rejects(configure('--pod-annotation', 'bad..prefix/key=value'), {
+    code: 1,
+    stderr: /Invalid Kubernetes pod annotation key/,
+  });
+  assert.deepEqual(readProviderConfig(env).podAnnotations, { 'example.com/replacement': 'new' });
 });
 
 async function fixture(t: { after(fn: () => Promise<void>): void }, signal?: AbortSignal) {
